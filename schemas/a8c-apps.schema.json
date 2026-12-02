@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/Automattic/a8c-workflows/trunk/schemas/a8c-apps.schema.json",
   "title": ".github/a8c-apps.json: private dependencies",
-  "description": "The keys of .github/a8c-apps.json that the private dependencies broker reads, exactly as it enforces them. Other top-level keys belong to other tools and are allowed. The broker also refuses what a schema can't express: duplicate keys in any object (also after unescaping, so \"\\u0061\" repeats \"a\"), a file over 64 KB, and nesting deeper than 8 levels. Docs: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md",
+  "description": "The keys of .github/a8c-apps.json that the private dependencies broker reads. Other top-level keys belong to other tools and are allowed. It checks whichever of these keys are present: a consumer's file needs privateDependencies, a dependency's needs privateDependencyGrants. The broker also refuses what a schema can't express: duplicate keys in any object (also after unescaping, so \"\\u0061\" repeats \"a\"), numbers written with a decimal point or exponent (1.0, 1e3), a file over 64 KB, and nesting deeper than 8 levels. The schema is stricter than the broker in a few corner cases, such as an explicit null visibility. Docs: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md",
   "type": "object",
   "properties": {
     "privateDependencies": {

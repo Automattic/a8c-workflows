@@ -9,12 +9,12 @@ on:
   workflow_call:
     inputs:
       artifact-name:
-        description: Name of the artifact that holds the files. Change it only when one run calls this workflow more than once.
+        description: Prefix of the artifact's name. The artifact is named `<prefix>-<run attempt>`.
         type: string
         default: private-dependencies
     outputs:
       artifact-name:
-        description: Name of the artifact that holds the files.
+        description: Name of the artifact that holds the files, `<artifact-name>-<run attempt>`.
         value: ${{ jobs.download.outputs.artifact-name }}
       artifact-id:
         description: ID of that artifact, for deleting it once the run's tests are done.
@@ -30,7 +30,7 @@ jobs:
     permissions:
       id-token: write
     outputs:
-      artifact-name: ${{ inputs.artifact-name }}
+      artifact-name: ${{ inputs.artifact-name }}-${{ github.run_attempt }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Download private dependencies
@@ -72,7 +72,7 @@ jobs:
           # -q must come first: it stops curl reading a .curlrc. No redirects are followed, and nothing but
           # HTTPS is spoken. Links get no Authorization header and no cookies: curl sends neither unless told to.
           https() {
-            curl -q --config - --proto '=https' --tlsv1.2 --max-redirs 0 --silent --show-error --connect-timeout 15 "$@"
+            curl -q --config - --globoff --proto '=https' --tlsv1.2 --max-redirs 0 --silent --show-error --connect-timeout 15 "$@"
           }
 
           work="$(mktemp -d)"
@@ -125,8 +125,9 @@ jobs:
 
           refused() {
             local detail
-            detail="$(jq -r 'select(type == "object")
-              | "code: \(.code // "none"), message: \(.message // "none"), request ID: \(.requestId // "none")"' \
+            detail="$(jq -r 'def field($n): . // "none" | tostring | .[0:$n];
+              select(type == "object")
+              | "code: \(.code | field(100)), request ID: \(.requestId | field(100)), message: \(.message | field(1500))"' \
               "$work/response.json" 2>/dev/null | tr -d '[:cntrl:]' | cut -c 1-2000)" || detail=''
             fail "The broker refused the request (HTTP $status). ${detail:-It gave no details.} See $DOCS#errors"
           }
@@ -146,43 +147,55 @@ jobs:
             refused
           done
 
-          # Check the answer's shape before anything is printed or fetched. Each link becomes one line:
-          # kind, path in the artifact, URL, expected hash, expected size.
+          # Check the answer's shape before anything is printed or fetched. Each link becomes one line: kind, path in
+          # the artifact, URL, expected hash, expected size. Short-lived links (5 minutes) come before release assets
+          # (about an hour). Patterns are anchored with \A and \z: jq's ^ and $ also match at line breaks.
           cat > "$work/links.jq" <<'JQ'
-          def repo: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$") and (test("/[.]{1,2}$") | not);
-          def tag: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}(/[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,99}){0,4}$") and (contains("..") | not);
-          def asset: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$");
-          def slug: type == "string" and test("^[a-z0-9][a-z0-9-]{0,99}$");
-          def sha: type == "string" and test("^[0-9a-f]{40}$");
-          def link($host): type == "string" and test("^https://" + $host + "/[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$");
+          def full($re): type == "string" and test("\\A(?:" + $re + ")\\z");
+          def repo: full("[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}") and (full(".*/[.]{1,2}") | not);
+          def tag: full("[A-Za-z0-9][A-Za-z0-9._+-]{0,99}(?:/[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,99}){0,4}") and (contains("..") | not);
+          def asset: full("[A-Za-z0-9][A-Za-z0-9._+-]{0,199}");
+          def slug: full("[a-z0-9][a-z0-9-]{0,99}");
+          def sha: full("[0-9a-f]{40}");
+          def link($host): full("https://" + $host + "/[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+");
           def size: . == null or (type == "number" and . >= 0 and . == floor and . < 10000000000);
+          def flat: gsub("/"; "%2F");
           def bad($i; $why): error("links[\($i)] \($why)");
 
           if length != 1 then error("the answer is not one JSON value") else .[0] end
           | if type != "object" or (.links | type) != "array" or (.links | length) == 0 or (.links | length) > 400
-          then error("the answer has no list of links") else . end
-          | .links | to_entries[] | .key as $i | .value
-          | if type != "object" or (keys - ["entry", "url", "sha", "digest", "size"]) != [] then bad($i; "has an unexpected shape") else . end
-          | .entry as $e
-          | if ($e | type) != "object" or ($e.repo | repo | not) then bad($i; "names no valid repo") else . end
-          | ($e | keys) as $k
-          | if $k == ["asset", "release", "repo"] and ($e.release | tag) and ($e.asset | asset) then
-              if (.url | link("release-assets[.]githubusercontent[.]com")) and .sha == null and (.size | size)
-                and (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))
-              then ["release", "\($e.repo)/releases/\($e.release)/\($e.asset)", .url, .digest[7:], (.size // "" | tostring)]
-              else bad($i; "is a release asset without a release-assets link, a sha256 digest and a valid size") end
-            elif $k == ["archive", "repo"] and ($e.archive | tag) and $e.archive != "latest" then
-              if (.url | link("codeload[.]github[.]com")) and (.sha | sha) and .digest == null and .size == null
-              then ["archive", "\($e.repo)/archives/\($e.archive).zip", .url, .sha, ""]
-              else bad($i; "is a tag archive without a codeload link and a commit SHA") end
-            elif $k == ["repo", "slug"] and ($e.slug | slug) then
-              if (.url | link("raw[.]githubusercontent[.]com")) and (.sha | sha) and .digest == null and (.size | size)
-              then ["file", "\($e.repo)/\($e.slug).zip", .url, .sha, (.size // "" | tostring)]
-              else bad($i; "is a plugin package without a raw link, a blob SHA and a valid size") end
-            else bad($i; "is not a release asset, a tag archive or a plugin package") end
-          | @tsv
+            then error("the answer has no list of links") else . end
+          | [ .links | to_entries[] | .key as $i | .value
+            | if type != "object" or (keys - ["entry", "url", "sha", "digest", "size"]) != [] then bad($i; "has an unexpected shape") else . end
+            | .entry as $e
+            | if ($e | type) != "object" or ($e.repo | repo | not) then bad($i; "names no valid repo") else . end
+            | ($e | keys) as $k
+            | if $k == ["asset", "release", "repo"] and ($e.release | tag) and ($e.asset | asset) then
+                if (.url | link("release-assets[.]githubusercontent[.]com")) and .sha == null and (.size | size)
+                  and (.digest | full("sha256:[0-9a-f]{64}"))
+                then ["release", "\($e.repo)/releases/\($e.release | flat)/\($e.asset)", .url, .digest[7:], (.size // "" | tostring)]
+                elif .digest == null then bad($i; "is a release asset with no sha256 digest. Its owners need to upload it again")
+                else bad($i; "is a release asset without a release-assets link, a sha256 digest and a valid size") end
+              elif $k == ["archive", "repo"] and ($e.archive | tag) and $e.archive != "latest" then
+                if (.url | link("codeload[.]github[.]com")) and (.sha | sha) and .digest == null and .size == null
+                then ["archive", "\($e.repo)/archives/\($e.archive | flat).zip", .url, .sha, ""]
+                else bad($i; "is a tag archive without a codeload link and a commit SHA") end
+              elif $k == ["repo", "slug"] and ($e.slug | slug) then
+                if (.url | link("raw[.]githubusercontent[.]com")) and (.sha | sha) and .digest == null and (.size | size)
+                then ["file", "\($e.repo)/\($e.slug).zip", .url, .sha, (.size // "" | tostring)]
+                else bad($i; "is a plugin package without a raw link, a blob SHA and a valid size") end
+              else bad($i; "is not a release asset, a tag archive or a plugin package") end ]
+          # Two entries can ask for the same file (one slug in two entries): fetch it once.
+          | group_by(.[1])
+          | map(if (map(.[3]) | unique | length) > 1 then error("two links for \(.[0][1]) disagree about its content") else .[0] end)
+          | sort_by(.[0] == "release")
+          | .[] | @tsv
           JQ
-          jq -r -s -f "$work/links.jq" "$work/response.json" > "$work/links.tsv" || fail "The broker's answer has an unexpected shape. See $DOCS#errors"
+          if ! jq -r -s -f "$work/links.jq" "$work/response.json" > "$work/links.tsv" 2> "$work/jq.err"; then
+            fail "The broker's answer has an unexpected shape: $(tr -d '[:cntrl:]' < "$work/jq.err" | cut -c 1-300). See $DOCS#errors"
+          fi
+          request_id="$(jq -r '.requestId // "" | tostring' "$work/response.json" | tr -cd 'A-Za-z0-9_-' | cut -c 1-64)"
+          echo "Broker request ID: ${request_id:-none}"
 
           # Mask every link before any of them could reach the log.
           while IFS=$'\t' read -r -u 3 _ _ url _ _; do
@@ -190,7 +203,26 @@ jobs:
             mask "${url#*\?}"
           done 3< "$work/links.tsv"
 
-          lfs_pointer() { [[ "$(head -c 64 "$1" | tr -d '\0')" == 'version https://git-lfs.github.com/spec/'* ]]; }
+          # Exit 3: the archive isn't of the expected commit. 4: a Git LFS pointer (alone, or inside the archive).
+          # Anything else: unreadable.
+          cat > "$work/verify.py" <<'PY'
+          import sys, zipfile
+          kind, path, expected = sys.argv[1:4]
+          def pointer(data):
+              return len(data) <= 1024 and data.lstrip().startswith(
+                  (b"version https://git-lfs.github.com/spec/", b"version https://hawser.github.com/spec/"))
+          if kind == "archive":
+              with zipfile.ZipFile(path) as z:
+                  if z.comment != expected.encode():
+                      sys.exit(3)
+                  for i in z.infolist():
+                      if not i.is_dir() and i.file_size <= 1024 and pointer(z.read(i)):
+                          sys.exit(4)
+          else:
+              with open(path, "rb") as f:
+                  if pointer(f.read(1025)):
+                      sys.exit(4)
+          PY
 
           count=0
           while IFS=$'\t' read -r -u 3 kind path url expected size; do
@@ -201,53 +233,40 @@ jobs:
             [[ -z "$size" ]] || limit=(--max-filesize "$size")
             code="$({ conf url "$url"; conf output "$dest"; } \
               | https --retry 3 --max-time 900 "${limit[@]}" --write-out '%{http_code}')" || code=000
-            [[ "$code" == 200 ]] || fail "Downloading $path failed (HTTP $code). Links expire after a few minutes: rerun the workflow."
+            [[ "$code" == 200 ]] || fail "Downloading $path failed (HTTP $code). Links expire after a few minutes: rerun all jobs."
 
             actual_size="$(stat -c %s "$dest")"
             [[ -z "$size" || "$actual_size" == "$size" ]] || fail "$path is $actual_size bytes; the broker said $size."
             case "$kind" in
               release)
-                read -r actual _ < <(sha256sum "$dest")
-                [[ "$actual" == "$expected" ]] || fail "$path doesn't match the release asset's sha256 digest."
-                ! lfs_pointer "$dest" || fail "$path is a Git LFS pointer, not the file."
+                actual="$(sha256sum "$dest")"
+                [[ "${actual%% *}" == "$expected" ]] || fail "$path doesn't match the release asset's sha256 digest."
                 ;;
               file)
                 actual="$(git hash-object --no-filters -- "$dest")"
                 [[ "$actual" == "$expected" ]] || fail "$path doesn't match its blob SHA."
-                ! lfs_pointer "$dest" || fail "$path is a Git LFS pointer, not the file. Ask the dependency's owners to commit the file itself."
                 ;;
-              archive)
-                # A GitHub zipball's comment is the commit it was made from. Files in it under 1 KB that are
-                # LFS pointers mean the archive lacks real content.
-                rc=0
-                python3 -I -c '
-          import sys, zipfile
-          with zipfile.ZipFile(sys.argv[1]) as z:
-              if z.comment != sys.argv[2].encode():
-                  sys.exit(3)
-              for i in z.infolist():
-                  if not i.is_dir() and i.file_size <= 1024 and z.read(i).startswith(b"version https://git-lfs.github.com/spec/"):
-                      sys.exit(4)
-          ' "$dest" "$expected" || rc=$?
-                case "$rc" in
-                  0) ;;
-                  3) fail "$path isn't the archive of the commit the broker resolved." ;;
-                  4) fail "$path holds Git LFS pointers instead of files. Ask the dependency's owners to commit the files themselves." ;;
-                  *) fail "$path isn't a readable ZIP file." ;;
-                esac
-                ;;
+            esac
+            rc=0
+            python3 -I "$work/verify.py" "$kind" "$dest" "$expected" || rc=$?
+            case "$rc" in
+              0) ;;
+              3) fail "$path isn't the archive of the commit the broker resolved." ;;
+              4) fail "$path is or holds a Git LFS pointer, not the real file. Ask the dependency's owners to commit the file itself, or attach it to a release." ;;
+              *) fail "$path couldn't be read or isn't a valid ZIP file." ;;
             esac
             echo "Downloaded $kind $path ($actual_size bytes, verified)."
             count=$((count + 1))
           done 3< "$work/links.tsv"
           (( count > 0 )) || fail "The broker's answer has no links. See $DOCS#errors"
+          rm -f "$work/response.json" "$work/links.tsv"
           echo "Downloaded and verified $count files."
 
       - name: Upload the files as a one-day artifact
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.artifact-name }}
+          name: ${{ inputs.artifact-name }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/private-dependencies
           retention-days: 1
           if-no-files-found: error

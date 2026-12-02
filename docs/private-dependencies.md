@@ -49,13 +49,19 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
    | Tag archive | `archive`: a tag name (not `latest`) | GitHub's source ZIP of the commit the tag points at. Its commit is checked. |
    | Plugin package | `slugs`: plugin slugs, only for `woocommerce/all-plugins` | `product-packages/<slug>/<slug>.zip` for each slug. Its Git blob SHA is checked. |
 
-   At most 20 entries and 20 slugs per entry. The broker refuses any key it doesn't know, so check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json), for example with `npx ajv-cli validate --spec=draft2020 -s a8c-apps.schema.json -d .github/a8c-apps.json`.
+   At most 20 entries and 20 slugs per entry. Keep the list short: tag archives and plugin packages must be downloaded within 5 minutes of the request, and the workflow fetches files one after another. The broker refuses any key it doesn't know, so check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json). For example, with a pinned validator, in a job with `permissions: {}` and no secrets: `npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s a8c-apps.schema.json -d .github/a8c-apps.json`.
 
-   Optional: `downloadWorkflows` replaces the list of workflows allowed to download for your repo. You don't need it to use this workflow. A path in your own repo counts only while an org ruleset requires reviewed PRs on your default branch, and you answer for keeping your own code out of that workflow.
+   Optional: `downloadWorkflows` replaces the list of workflows allowed to download for your repo. You don't need it to use this workflow. A path in your own repo counts only while an org ruleset requires reviewed PRs on your default branch. That protects the config, not the workflow: the version of that workflow file on any branch or pull request can download, so anyone who can push a branch can run their own code with the files.
 
-5. **Call the workflow** from your CI. Replace `<sha>` with a full commit SHA of this repo's `trunk`.
+5. **Call the workflow** from your CI, once per run, and fan your test jobs out from it. Replace `<sha>` with a full commit SHA from this repo's `trunk`, never a commit you only saw in a fork or a pull request. Copy the `uses:` path exactly: the broker compares it case-sensitively.
 
    ```yaml
+   name: Tests
+   on:
+     pull_request:
+     push:
+       branches: [trunk]
+
    permissions: {}
 
    jobs:
@@ -72,6 +78,8 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
          contents: read
        steps:
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+             persist-credentials: false
          - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
            with:
              name: ${{ needs.deps.outputs.artifact-name }}
@@ -79,32 +87,36 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
          - run: unzip -q "$RUNNER_TEMP/private-dependencies/woocommerce/box-packer/archives/1.4.1.zip" -d "$RUNNER_TEMP/box-packer"
          # ... your tests
 
-     # Deletes the artifact once the tests are done. Without it the artifact expires after one day.
+     # Deletes this run's private dependencies artifacts once the tests are done, whatever happened to them.
+     # Without it they expire after one day.
      cleanup:
        needs: [deps, test]
-       if: always() && needs.deps.outputs.artifact-id != ''
+       if: always()
        runs-on: ubuntu-24.04
        permissions:
          actions: write
        steps:
          - env:
              GH_TOKEN: ${{ github.token }}
-             ARTIFACT_ID: ${{ needs.deps.outputs.artifact-id }}
-           run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+           run: |
+             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+               -q '.artifacts[] | select(.name | startswith("private-dependencies-")) | .id' |
+             while read -r id; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
    ```
 
    - Grant `id-token: write` on the calling job only, never workflow-wide, and never to a job that runs your code.
    - Don't pass `secrets: inherit`. The workflow needs no secrets.
    - Keep the files outside the workspace, under `${{ runner.temp }}`, and never under a path you cache or upload. Anyone who can read the repo can download an artifact or cache while it exists.
-   - Calling the workflow more than once in a run (a matrix, say)? Give each call its own `artifact-name` input.
+   - To rerun, use **Re-run all jobs**. After cleanup, **Re-run failed jobs** finds no artifact, and the links have expired anyway.
+   - Before you make a private repo public, wait a day or delete its artifacts: they become public with it.
 
 ### Inputs and outputs
 
 | | Name | Default | |
 | -- | -- | -- | -- |
-| Input | `artifact-name` | `private-dependencies` | Name of the artifact. |
-| Output | `artifact-name` | | Name of the artifact. |
-| Output | `artifact-id` | | ID of the artifact, for deleting it. |
+| Input | `artifact-name` | `private-dependencies` | Prefix of the artifact's name. Change the prefix in the cleanup job to match. |
+| Output | `artifact-name` | | The artifact's name: `<prefix>-<run attempt>`, so a rerun never collides with an earlier attempt's artifact. |
+| Output | `artifact-id` | | The artifact's ID. |
 
 ### What's in the artifact
 
@@ -114,15 +126,15 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
 | Tag archive | `<owner>/<repo>/archives/<tag>.zip` |
 | Plugin package | `<owner>/<repo>/<slug>.zip` |
 
-`<release>` is the tag or `latest`, as written in your config. Tag archives are GitHub source ZIPs: one top-level folder named `<owner>-<repo>-<short sha>`.
+`<release>` is the tag or `latest`, as written in your config. A `/` in a tag becomes `%2F`, so `release/v1.2` is `releases/release%2Fv1.2/`. Tag archives are GitHub source ZIPs: one top-level folder named `<owner>-<repo>-<short sha>`.
 
 ## Public consumers
 
-This workflow refuses to run in a public repo. Its artifact would be public, and anyone could download your dependencies while it exists.
+**Not available yet.** This workflow refuses to run in a public repo: its artifact would be public, and anyone could download your dependencies while it exists.
 
-In a public repo the download happens inside the test job, before any of the repo's code runs, so the files never pass through an artifact. That download lives in the org's shared test workflows (for woocommerce, `woocommerce/.github`), which the broker accepts for public consumers. Use those, pinned to a full commit SHA, instead of this workflow.
+In a public repo the download has to happen inside the test job, before any of the repo's code runs, so the files never pass through an artifact. That download will live in the org's shared test workflows (for woocommerce, `woocommerce/.github`), which the broker will accept for public consumers. Until those are built and listed here, public repos can't use the broker.
 
-Know what that means: code in the test job (yours, and any Composer, npm or action code it runs) can read the files, and can ask GitHub for OIDC tokens while it runs. A public consumer's grants also need `"visibility": "public"`, which each dependency's owners have to agree to.
+Know what that will mean: code in the test job (yours, and any Composer, npm or action code it runs) can read the files, and can ask GitHub for OIDC tokens while it runs. A public consumer's grants also need `"visibility": "public"`, which each dependency's owners have to agree to.
 
 ## Grants
 
@@ -174,7 +186,7 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | `config_missing` | Your default branch has no `.github/a8c-apps.json`. | Add one ([onboarding](#private-consumers-onboarding)) and merge it. |
 | `config_invalid` | Your `.github/a8c-apps.json` breaks a rule. The message names the entry and field. | Fix it and check it against the schema. A change takes effect once it's on the default branch. |
 | `dependency_org_not_accepted` | A dependency's org isn't served by the broker. The message lists the orgs that are. | Remove the entry, or ask the broker's owners about that org. |
-| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask an org owner whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message. If it's already there, their default branch may lack the org ruleset ([Grants](#grants)). |
+| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask an org owner whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins` slugs, ask the broker's owners. If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
 | `grant_names_old_repo` | A grant has your repo ID under another name, usually after a rename or transfer. | Ask the dependency's owners to change `consumer` to the name in the message. |
 | `grant_visibility_mismatch` | You're granted for another visibility than your repo has now. | Ask the dependency's owners to update the grant's `visibility`. |
 | `grant_not_covered` | You're granted something, but not what this entry asks for. The message lists what you're granted. | Ask for one of those, or ask the owners to extend the grant. |
@@ -187,11 +199,12 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | -- | -- |
 | No OIDC token is available | Give the calling job `permissions: id-token: write`. |
 | This workflow is for private and internal repos | See [Public consumers](#public-consumers). |
-| The broker's answer has an unexpected shape | Rerun. If it persists, tell this workflow's owners. |
-| Downloading … failed | Rerun: links expire after a few minutes. |
-| … doesn't match the release asset's sha256 digest / its blob SHA, … isn't the archive of the commit the broker resolved, … bytes; the broker said … | The file changed in transit or on GitHub's side. Rerun. If it persists, tell the dependency's owners. A release asset uploaded before GitHub computed digests has none, and the workflow refuses it: re-upload the asset. |
-| … is a Git LFS pointer / holds Git LFS pointers | The dependency stores the file in Git LFS, which these links don't resolve. Its owners have to commit the file itself, or attach it to a release. |
+| The broker's answer has an unexpected shape: … release asset with no sha256 digest | The asset was uploaded before GitHub computed digests, and the workflow refuses an unverifiable file. Ask the dependency's owners to upload it again. |
+| The broker's answer has an unexpected shape: … (anything else) | Rerun. If it persists, tell this workflow's owners, with the request ID printed above the error. |
+| Downloading … failed | Re-run all jobs: links expire after a few minutes. If it keeps failing on a large config, split it. |
+| … doesn't match the release asset's sha256 digest / its blob SHA, … isn't the archive of the commit the broker resolved, … bytes; the broker said … | The file changed in transit or on GitHub's side. Rerun. If it persists, tell the dependency's owners. |
+| … is or holds a Git LFS pointer | The dependency stores the file in Git LFS, which these links don't resolve. Its owners have to commit the file itself, or attach it to a release. |
 
 ## Updating
 
-A new version of this workflow reaches your repo only when you bump the SHA in your `uses:` line, by hand or through Dependabot. Review the diff of this file before you bump: the job it changes holds `id-token: write` in your repo.
+A new version of this workflow reaches your repo only when you bump the SHA in your `uses:` line, by hand or through Dependabot. Review the diff of this file before you bump: the job it changes holds `id-token: write` in your repo. Only bump to a commit on this repo's `trunk`: GitHub also resolves commits that exist only in a fork, and the broker can't tell them apart.
