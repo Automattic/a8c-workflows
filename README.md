@@ -29,7 +29,9 @@ Schemas for config files these workflows read are in [`schemas/`](schemas/).
 
 Releases are tagged `vMAJOR.MINOR.PATCH` for the whole repo, on `trunk`, with release notes that name the workflows that changed. A breaking change to any workflow's inputs, outputs or behaviour bumps the major version. Releases are immutable: once one is published, GitHub won't let its tag be moved or deleted. A tag is never reused.
 
-To release, run the [Release workflow](.github/workflows/release.yml) from `trunk` (Actions → Release → Run workflow) and pick the part of the version to bump. It drafts a release for the next tag on the current `trunk` commit, with notes generated from the merged PRs; the first release is `v1.0.0`. Edit the draft's notes to name the workflows that changed and call out anything breaking. A code owner other than whoever started the run then approves the `release` environment's deployment, and the workflow publishes the release, which creates the tag.
+To release, run the [Release workflow](.github/workflows/release.yml) from `trunk` (Actions → Release → Run workflow) and pick the part of the version to bump. It drafts a release for the next tag on the current `trunk` commit, with notes generated from the merged PRs; the first release is `v1.0.0`. Edit the draft's notes to name the workflows that changed and call out anything breaking. A code owner other than whoever started the run then approves the `release` environment's deployment, and the workflow publishes the release, which creates the tag. If `trunk` moves on before then, or the run is rejected, delete the draft and run the workflow again.
+
+Releases are made only through that workflow. Anyone with write access could still publish one by hand, so write access stays with the code owners. Never delete a published release: its tag name can't be used again.
 
 Callers pin the tag's full commit SHA with the tag in a comment, and a `github-actions` entry in their `.github/dependabot.yml` proposes the bumps. Review the diff before merging a bump: a workflow here may hold permissions in your repo.
 
