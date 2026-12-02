@@ -36,8 +36,8 @@ jobs:
       - name: Download private dependencies
         shell: bash
         env:
-          BROKER_URL: https://public-api.wordpress.com/wpcom/v2/private-dependencies/links
-          AUDIENCE: https://public-api.wordpress.com/wpcom/v2/private-dependencies
+          BROKER_URL: https://public-api.wordpress.com/wpcom/v2/github-actions/private-dependencies
+          AUDIENCE: https://public-api.wordpress.com/wpcom/v2/github-actions/private-dependencies
           DOCS: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md
           OUT: ${{ runner.temp }}/private-dependencies
         run: |

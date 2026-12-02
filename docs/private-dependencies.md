@@ -12,7 +12,7 @@
 
 ## How it works
 
-1. The workflow's job asks GitHub for an OIDC token for the broker, a WordPress.com endpoint (`POST https://public-api.wordpress.com/wpcom/v2/private-dependencies/links`).
+1. The workflow's job asks GitHub for an OIDC token for the broker, a WordPress.com endpoint (`POST https://public-api.wordpress.com/wpcom/v2/github-actions/private-dependencies`).
 2. The broker checks the token, then reads the calling repo's `.github/a8c-apps.json` from the head of its default branch to see what it wants.
 3. For each entry, the broker checks the dependency repo's grants, also in its `.github/a8c-apps.json`, and returns a short-lived download link. It never returns a token.
 4. The job downloads each file, checks its digest, SHA and size, and uploads all files as an artifact that expires after one day.
