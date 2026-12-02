@@ -188,14 +188,15 @@ jobs:
           # Two entries can ask for the same file (one slug in two entries): fetch it once.
           | group_by(.[1])
           | map(if (map(.[3]) | unique | length) > 1 then error("two links for \(.[0][1]) disagree about its content") else .[0] end)
+          | if any(.[]; .[1] | split("/") | any(.[]; utf8bytelength > 250)) then error("a file name is too long for the runner's disk") else . end
           | sort_by(.[0] == "release")
           | .[] | @tsv
           JQ
+          request_id="$(jq -r '.requestId // "" | tostring' "$work/response.json" 2>/dev/null | tr -cd 'A-Za-z0-9_-' | cut -c 1-64)" || request_id=''
+          echo "Broker request ID: ${request_id:-none}"
           if ! jq -r -s -f "$work/links.jq" "$work/response.json" > "$work/links.tsv" 2> "$work/jq.err"; then
             fail "The broker's answer has an unexpected shape: $(tr -d '[:cntrl:]' < "$work/jq.err" | cut -c 1-300). See $DOCS#errors"
           fi
-          request_id="$(jq -r '.requestId // "" | tostring' "$work/response.json" | tr -cd 'A-Za-z0-9_-' | cut -c 1-64)"
-          echo "Broker request ID: ${request_id:-none}"
 
           # Mask every link before any of them could reach the log.
           while IFS=$'\t' read -r -u 3 _ _ url _ _; do
@@ -203,14 +204,15 @@ jobs:
             mask "${url#*\?}"
           done 3< "$work/links.tsv"
 
-          # Exit 3: the archive isn't of the expected commit. 4: a Git LFS pointer (alone, or inside the archive).
+          # Exit 3: the archive isn't of the expected commit. 4: a Git LFS pointer, current or legacy (alone, or inside the archive).
           # Anything else: unreadable.
           cat > "$work/verify.py" <<'PY'
           import sys, zipfile
           kind, path, expected = sys.argv[1:4]
           def pointer(data):
               return len(data) <= 1024 and data.lstrip().startswith(
-                  (b"version https://git-lfs.github.com/spec/", b"version https://hawser.github.com/spec/"))
+                  (b"version https://git-lfs.github.com/spec/", b"version https://hawser.github.com/spec/",
+                   b"version http://git-media.io/v/"))
           if kind == "archive":
               with zipfile.ZipFile(path) as z:
                   if z.comment != expected.encode():

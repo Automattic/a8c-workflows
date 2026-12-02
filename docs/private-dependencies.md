@@ -49,7 +49,7 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
    | Tag archive | `archive`: a tag name (not `latest`) | GitHub's source ZIP of the commit the tag points at. Its commit is checked. |
    | Plugin package | `slugs`: plugin slugs, only for `woocommerce/all-plugins` | `product-packages/<slug>/<slug>.zip` for each slug. Its Git blob SHA is checked. |
 
-   At most 20 entries and 20 slugs per entry. Keep the list short: tag archives and plugin packages must be downloaded within 5 minutes of the request, and the workflow fetches files one after another. The broker refuses any key it doesn't know, so check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json). For example, with a pinned validator, in a job with `permissions: {}` and no secrets: `npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s a8c-apps.schema.json -d .github/a8c-apps.json`.
+   At most 20 entries and 20 slugs per entry. Keep the list short: tag archives and plugin packages must be downloaded within 5 minutes of the request, and the workflow fetches files one after another. The broker refuses any key it doesn't know, so check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json). Run the validator from your repo's lockfile (for example `ajv-cli` 5 as a dev dependency: `ajv validate --spec=draft2020 -s a8c-apps.schema.json -d .github/a8c-apps.json`), in a job with `permissions: {}` and no secrets.
 
    Optional: `downloadWorkflows` replaces the list of workflows allowed to download for your repo. You don't need it to use this workflow. A path in your own repo counts only while an org ruleset requires reviewed PRs on your default branch. That protects the config, not the workflow: the version of that workflow file on any branch or pull request can download, so anyone who can push a branch can run their own code with the files.
 
@@ -96,12 +96,16 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
        permissions:
          actions: write
        steps:
-         - env:
+         - shell: bash
+           env:
              GH_TOKEN: ${{ github.token }}
            run: |
-             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
-               -q '.artifacts[] | select(.name | startswith("private-dependencies-")) | .id' |
-             while read -r id; do gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
+             ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+               -q '.artifacts[] | select(.name | test("^private-dependencies-[0-9]+$")) | .id')"
+             for id in $ids; do
+               gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" ||
+                 echo "::warning::Couldn't delete artifact $id. It expires within a day."
+             done
    ```
 
    - Grant `id-token: write` on the calling job only, never workflow-wide, and never to a job that runs your code.
@@ -114,7 +118,7 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
 
 | | Name | Default | |
 | -- | -- | -- | -- |
-| Input | `artifact-name` | `private-dependencies` | Prefix of the artifact's name. Change the prefix in the cleanup job to match. |
+| Input | `artifact-name` | `private-dependencies` | Prefix of the artifact's name. Change the pattern in the cleanup job to match, and don't name your own artifacts `<prefix>-<number>`. |
 | Output | `artifact-name` | | The artifact's name: `<prefix>-<run attempt>`, so a rerun never collides with an earlier attempt's artifact. |
 | Output | `artifact-id` | | The artifact's ID. |
 

@@ -32,6 +32,6 @@ Schemas for config files these workflows read are in [`schemas/`](schemas/).
 3. Check it with [`actionlint`](https://github.com/rhysd/actionlint) and [`shellcheck`](https://www.shellcheck.net/).
 4. Get a review from the repo's owners and the workflow's owners. Changes to a workflow that holds `id-token: write` or any write permission also need a security review.
 
-In `CODEOWNERS` the last matching line wins, so a workflow's line replaces the repo-wide owners for its files. List every team whose approval that file needs.
+In `CODEOWNERS` the last matching line wins, so a workflow's line replaces the repo-wide owners for its files. Listing several teams on one line lets any one of them approve; if two teams must both approve, that needs a separate required-reviewers rule.
 
 `trunk` must only change through reviewed pull requests: code-owner approval, stale approvals dismissed, the latest push approved, and nobody can bypass that. Some callers (the private dependencies broker, for one) trust a workflow here only because of it.
