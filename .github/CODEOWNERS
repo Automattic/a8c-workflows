@@ -1,2 +1,3 @@
-# TODO: replace the placeholder owner with the team that owns this repo, and add a line per workflow for its owners.
-* @nerrad
+# Owners of everything in this repo. A workflow owned by another team gets its own line below, which replaces
+# this one for its files: list every team whose approval those files need.
+* @nerrad @Automattic/qualityops
