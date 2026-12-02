@@ -1,0 +1,254 @@
+# Downloads the private dependencies the calling repo was granted, through the private dependencies broker on
+# WordPress.com, and hands them to the caller's later jobs as a one-day artifact. Docs: docs/private-dependencies.md.
+#
+# The broker serves this file only when it's called pinned to a full commit SHA. This job holds `id-token: write`,
+# so it runs no code from the calling repo and no third-party code beyond the pinned upload action. Keep it that way.
+name: Private dependencies
+
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: Name of the artifact that holds the files. Change it only when one run calls this workflow more than once.
+        type: string
+        default: private-dependencies
+    outputs:
+      artifact-name:
+        description: Name of the artifact that holds the files.
+        value: ${{ jobs.download.outputs.artifact-name }}
+      artifact-id:
+        description: ID of that artifact, for deleting it once the run's tests are done.
+        value: ${{ jobs.download.outputs.artifact-id }}
+
+permissions: {}
+
+jobs:
+  download:
+    name: Download
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    outputs:
+      artifact-name: ${{ inputs.artifact-name }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Download private dependencies
+        shell: bash
+        env:
+          BROKER_URL: https://public-api.wordpress.com/wpcom/v2/private-dependencies/links
+          AUDIENCE: https://public-api.wordpress.com/wpcom/v2/private-dependencies
+          DOCS: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md
+          OUT: ${{ runner.temp }}/private-dependencies
+        run: |
+          # Never `set -x` here, and never print a token or a link.
+          set -euo pipefail
+          shopt -s inherit_errexit
+          umask 077
+
+          # Text for a workflow command: % and line breaks escaped the way the runner unescapes them.
+          cmd_data() {
+            local s="$1"
+            s="${s//'%'/%25}"
+            s="${s//$'\r'/%0D}"
+            s="${s//$'\n'/%0A}"
+            printf '%s' "$s"
+          }
+          mask() { printf '::add-mask::%s\n' "$(cmd_data "$1")"; }
+          fail() {
+            printf '::error title=Private dependencies::%s\n' "$(cmd_data "$1")"
+            exit 1
+          }
+
+          # One line of a curl config. Options go to curl on stdin (`--config -`), so tokens and links never
+          # reach the process list. Every value is checked before it gets here; this is the last guard.
+          conf() {
+            if [[ "$2" == *[\"\\[:cntrl:]]* ]]; then
+              echo '::error title=Private dependencies::Refusing a value curl could misread.' >&2
+              exit 1
+            fi
+            printf '%s = "%s"\n' "$1" "$2"
+          }
+          # -q must come first: it stops curl reading a .curlrc. No redirects are followed, and nothing but
+          # HTTPS is spoken. Links get no Authorization header and no cookies: curl sends neither unless told to.
+          https() {
+            curl -q --config - --proto '=https' --tlsv1.2 --max-redirs 0 --silent --show-error --connect-timeout 15 "$@"
+          }
+
+          work="$(mktemp -d)"
+          mkdir -p "$OUT"
+
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+            fail "No OIDC token is available. The job that calls this workflow needs \`permissions: id-token: write\`. See $DOCS"
+          fi
+          mask "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+          [[ "$ACTIONS_ID_TOKEN_REQUEST_URL" =~ ^https://[^\"\\[:space:][:cntrl:]]+$ ]] || fail 'The runner gave an unexpected OIDC request URL.'
+          [[ "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]] || fail 'The runner gave an unexpected OIDC request token.'
+          audience="$(jq -rn --arg a "$AUDIENCE" '$a | @uri')"
+
+          # Sets $token: a fresh OIDC token for the broker. The broker takes each token once.
+          oidc_token() {
+            token="$({ conf url "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience"
+              conf header "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"; } \
+              | https --fail --max-time 30 --max-filesize 65536 | jq -r '.value // ""')" || token=''
+            [[ -n "$token" ]] || fail 'Could not get an OIDC token from the runner.'
+            mask "$token"
+            [[ "$token" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || fail 'The runner gave an OIDC token that is not a JWT.'
+          }
+
+          # In a public repo the artifact would be public, so the files must never pass through one.
+          check_visibility() {
+            local payload visibility
+            payload="${token#*.}"
+            payload="${payload%%.*}"
+            payload="$(printf '%s' "$payload" | tr '_-' '/+')"
+            case $(( ${#payload} % 4 )) in
+              2) payload+='==' ;;
+              3) payload+='=' ;;
+            esac
+            visibility="$(printf '%s' "$payload" | base64 -d | jq -r '.repository_visibility // ""')" || visibility=''
+            case "$visibility" in
+              private | internal) ;;
+              public) fail "This workflow is for private and internal repos: in a public repo its artifact would be public. See $DOCS#public-consumers" ;;
+              *) fail 'The OIDC token has no usable repository_visibility claim.' ;;
+            esac
+          }
+
+          # Sets $status and writes the answer to $work/response.json.
+          request_links() {
+            status="$({ conf url "$BROKER_URL"; conf header "Authorization: Bearer $token"; } \
+              | https --max-time 60 --max-filesize 1048576 \
+                --header 'Content-Type: application/json' --header 'Accept: application/json' --data '{}' \
+                --output "$work/response.json" --write-out '%{http_code}')" || status=000
+            [[ "$status" =~ ^[0-9]{3}$ ]] || status=000
+          }
+
+          refused() {
+            local detail
+            detail="$(jq -r 'select(type == "object")
+              | "code: \(.code // "none"), message: \(.message // "none"), request ID: \(.requestId // "none")"' \
+              "$work/response.json" 2>/dev/null | tr -d '[:cntrl:]' | cut -c 1-2000)" || detail=''
+            fail "The broker refused the request (HTTP $status). ${detail:-It gave no details.} See $DOCS#errors"
+          }
+
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            oidc_token
+            (( attempt > 1 )) || check_visibility
+            request_links
+            [[ "$status" != 200 ]] || break
+            if [[ "$status" == 000 || "$status" == 5?? ]] && (( attempt < 3 )); then
+              echo "The broker didn't answer (HTTP $status). Trying again with a new token."
+              sleep $((attempt * 10))
+              continue
+            fi
+            refused
+          done
+
+          # Check the answer's shape before anything is printed or fetched. Each link becomes one line:
+          # kind, path in the artifact, URL, expected hash, expected size.
+          cat > "$work/links.jq" <<'JQ'
+          def repo: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$") and (test("/[.]{1,2}$") | not);
+          def tag: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}(/[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,99}){0,4}$") and (contains("..") | not);
+          def asset: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$");
+          def slug: type == "string" and test("^[a-z0-9][a-z0-9-]{0,99}$");
+          def sha: type == "string" and test("^[0-9a-f]{40}$");
+          def link($host): type == "string" and test("^https://" + $host + "/[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$");
+          def size: . == null or (type == "number" and . >= 0 and . == floor and . < 10000000000);
+          def bad($i; $why): error("links[\($i)] \($why)");
+
+          if length != 1 then error("the answer is not one JSON value") else .[0] end
+          | if type != "object" or (.links | type) != "array" or (.links | length) == 0 or (.links | length) > 400
+          then error("the answer has no list of links") else . end
+          | .links | to_entries[] | .key as $i | .value
+          | if type != "object" or (keys - ["entry", "url", "sha", "digest", "size"]) != [] then bad($i; "has an unexpected shape") else . end
+          | .entry as $e
+          | if ($e | type) != "object" or ($e.repo | repo | not) then bad($i; "names no valid repo") else . end
+          | ($e | keys) as $k
+          | if $k == ["asset", "release", "repo"] and ($e.release | tag) and ($e.asset | asset) then
+              if (.url | link("release-assets[.]githubusercontent[.]com")) and .sha == null and (.size | size)
+                and (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))
+              then ["release", "\($e.repo)/releases/\($e.release)/\($e.asset)", .url, .digest[7:], (.size // "" | tostring)]
+              else bad($i; "is a release asset without a release-assets link, a sha256 digest and a valid size") end
+            elif $k == ["archive", "repo"] and ($e.archive | tag) and $e.archive != "latest" then
+              if (.url | link("codeload[.]github[.]com")) and (.sha | sha) and .digest == null and .size == null
+              then ["archive", "\($e.repo)/archives/\($e.archive).zip", .url, .sha, ""]
+              else bad($i; "is a tag archive without a codeload link and a commit SHA") end
+            elif $k == ["repo", "slug"] and ($e.slug | slug) then
+              if (.url | link("raw[.]githubusercontent[.]com")) and (.sha | sha) and .digest == null and (.size | size)
+              then ["file", "\($e.repo)/\($e.slug).zip", .url, .sha, (.size // "" | tostring)]
+              else bad($i; "is a plugin package without a raw link, a blob SHA and a valid size") end
+            else bad($i; "is not a release asset, a tag archive or a plugin package") end
+          | @tsv
+          JQ
+          jq -r -s -f "$work/links.jq" "$work/response.json" > "$work/links.tsv" || fail "The broker's answer has an unexpected shape. See $DOCS#errors"
+
+          # Mask every link before any of them could reach the log.
+          while IFS=$'\t' read -r -u 3 _ _ url _ _; do
+            mask "$url"
+            mask "${url#*\?}"
+          done 3< "$work/links.tsv"
+
+          lfs_pointer() { [[ "$(head -c 64 "$1" | tr -d '\0')" == 'version https://git-lfs.github.com/spec/'* ]]; }
+
+          count=0
+          while IFS=$'\t' read -r -u 3 kind path url expected size; do
+            dest="$OUT/$path"
+            [[ ! -e "$dest" ]] || fail "Two links map to $path."
+            mkdir -p "$(dirname "$dest")"
+            limit=()
+            [[ -z "$size" ]] || limit=(--max-filesize "$size")
+            code="$({ conf url "$url"; conf output "$dest"; } \
+              | https --retry 3 --max-time 900 "${limit[@]}" --write-out '%{http_code}')" || code=000
+            [[ "$code" == 200 ]] || fail "Downloading $path failed (HTTP $code). Links expire after a few minutes: rerun the workflow."
+
+            actual_size="$(stat -c %s "$dest")"
+            [[ -z "$size" || "$actual_size" == "$size" ]] || fail "$path is $actual_size bytes; the broker said $size."
+            case "$kind" in
+              release)
+                read -r actual _ < <(sha256sum "$dest")
+                [[ "$actual" == "$expected" ]] || fail "$path doesn't match the release asset's sha256 digest."
+                ! lfs_pointer "$dest" || fail "$path is a Git LFS pointer, not the file."
+                ;;
+              file)
+                actual="$(git hash-object --no-filters -- "$dest")"
+                [[ "$actual" == "$expected" ]] || fail "$path doesn't match its blob SHA."
+                ! lfs_pointer "$dest" || fail "$path is a Git LFS pointer, not the file. Ask the dependency's owners to commit the file itself."
+                ;;
+              archive)
+                # A GitHub zipball's comment is the commit it was made from. Files in it under 1 KB that are
+                # LFS pointers mean the archive lacks real content.
+                rc=0
+                python3 -I -c '
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              if z.comment != sys.argv[2].encode():
+                  sys.exit(3)
+              for i in z.infolist():
+                  if not i.is_dir() and i.file_size <= 1024 and z.read(i).startswith(b"version https://git-lfs.github.com/spec/"):
+                      sys.exit(4)
+          ' "$dest" "$expected" || rc=$?
+                case "$rc" in
+                  0) ;;
+                  3) fail "$path isn't the archive of the commit the broker resolved." ;;
+                  4) fail "$path holds Git LFS pointers instead of files. Ask the dependency's owners to commit the files themselves." ;;
+                  *) fail "$path isn't a readable ZIP file." ;;
+                esac
+                ;;
+            esac
+            echo "Downloaded $kind $path ($actual_size bytes, verified)."
+            count=$((count + 1))
+          done 3< "$work/links.tsv"
+          (( count > 0 )) || fail "The broker's answer has no links. See $DOCS#errors"
+          echo "Downloaded and verified $count files."
+
+      - name: Upload the files as a one-day artifact
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/private-dependencies
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: true
