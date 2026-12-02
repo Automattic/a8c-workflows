@@ -18,7 +18,7 @@ Schemas for config files these workflows read are in [`schemas/`](schemas/).
 - **Actions pinned to a full commit SHA,** with the version in a comment: `uses: actions/checkout@<40-hex sha> # v7.0.1`. No tags or branches, including for actions from this repo.
 - **Minimal `permissions`.** Set `permissions: {}` at the top of the workflow and grant each job only what it uses.
 - **Privileged jobs run no caller code.** A job that holds `id-token: write`, a secret or any write permission doesn't check out or run the caller's code, scripts, dependencies or artifacts, and runs only on GitHub-hosted runners. Work on caller code goes in a separate job without those permissions.
-- **Reusable only.** Shared workflows here trigger on `workflow_call`. Nothing in this repo uses `pull_request_target` or `workflow_run`.
+- **Reusable only.** Shared workflows here trigger on `workflow_call`. The only other workflow is this repo's own [`release.yml`](.github/workflows/release.yml), run by hand. Nothing in this repo uses `pull_request_target` or `workflow_run`.
 - **Third-party actions need a reason.** Prefer GitHub's own actions (`actions/*`). A third-party action in a privileged job needs a security review.
 - **Callers pin to a full commit SHA:** `uses: Automattic/a8c-workflows/.github/workflows/<file>.yml@<40-hex sha>`. Never `@trunk` or a tag: a branch would let a change here reach every caller with no review on their side. Put the release tag in a comment (`@<sha> # v1.2.0`) so Dependabot can propose bumps.
 - **Callers don't pass `secrets: inherit`.** A workflow here gets only the secrets it declares and the caller passes explicitly.
@@ -27,7 +27,9 @@ Schemas for config files these workflows read are in [`schemas/`](schemas/).
 
 ## Versioning
 
-Releases are tagged `vMAJOR.MINOR.PATCH` for the whole repo, on `trunk`, with release notes that name the workflows that changed. A breaking change to any workflow's inputs, outputs or behaviour bumps the major version. A tag is never moved or reused.
+Releases are tagged `vMAJOR.MINOR.PATCH` for the whole repo, on `trunk`, with release notes that name the workflows that changed. A breaking change to any workflow's inputs, outputs or behaviour bumps the major version. Releases are immutable: once one is published, GitHub won't let its tag be moved or deleted. A tag is never reused.
+
+To release, run the [Release workflow](.github/workflows/release.yml) from `trunk` (Actions → Release → Run workflow) and pick the part of the version to bump. It drafts a release for the next tag on the current `trunk` commit, with notes generated from the merged PRs; the first release is `v1.0.0`. Edit the draft's notes to name the workflows that changed and call out anything breaking. A code owner other than whoever started the run then approves the `release` environment's deployment, and the workflow publishes the release, which creates the tag.
 
 Callers pin the tag's full commit SHA with the tag in a comment, and a `github-actions` entry in their `.github/dependabot.yml` proposes the bumps. Review the diff before merging a bump: a workflow here may hold permissions in your repo.
 
