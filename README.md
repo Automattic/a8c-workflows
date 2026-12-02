@@ -20,10 +20,16 @@ Schemas for config files these workflows read are in [`schemas/`](schemas/).
 - **Privileged jobs run no caller code.** A job that holds `id-token: write`, a secret or any write permission doesn't check out or run the caller's code, scripts, dependencies or artifacts, and runs only on GitHub-hosted runners. Work on caller code goes in a separate job without those permissions.
 - **Reusable only.** Shared workflows here trigger on `workflow_call`. Nothing in this repo uses `pull_request_target` or `workflow_run`.
 - **Third-party actions need a reason.** Prefer GitHub's own actions (`actions/*`). A third-party action in a privileged job needs a security review.
-- **Callers pin to a full commit SHA:** `uses: Automattic/a8c-workflows/.github/workflows/<file>.yml@<40-hex sha>`. Never `@trunk` or a tag: a branch would let a change here reach every caller with no review on their side. Callers bump the SHA by hand or through Dependabot.
+- **Callers pin to a full commit SHA:** `uses: Automattic/a8c-workflows/.github/workflows/<file>.yml@<40-hex sha>`. Never `@trunk` or a tag: a branch would let a change here reach every caller with no review on their side. Put the release tag in a comment (`@<sha> # v1.2.0`) so Dependabot can propose bumps.
 - **Callers don't pass `secrets: inherit`.** A workflow here gets only the secrets it declares and the caller passes explicitly.
 - **No untrusted input in `run:`.** Pass inputs and event fields through `env:`, never `${{ }}` inside a script.
 - **Each workflow has docs** in `docs/<workflow>.md`: what it does, its inputs and outputs, a copy-paste caller example, and every way it can fail.
+
+## Versioning
+
+Releases are tagged `vMAJOR.MINOR.PATCH` for the whole repo, on `trunk`, with release notes that name the workflows that changed. A breaking change to any workflow's inputs, outputs or behaviour bumps the major version. A tag is never moved or reused.
+
+Callers pin the tag's full commit SHA with the tag in a comment, and a `github-actions` entry in their `.github/dependabot.yml` proposes the bumps. Review the diff before merging a bump: a workflow here may hold permissions in your repo.
 
 ## Adding a workflow
 

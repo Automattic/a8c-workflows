@@ -53,7 +53,7 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
 
    Optional: `downloadWorkflows` replaces the list of workflows allowed to download for your repo. You don't need it to use this workflow. A path in your own repo counts only while an org ruleset requires reviewed PRs on your default branch. That protects the config, not the workflow: the version of that workflow file on any branch or pull request can download, so anyone who can push a branch can run their own code with the files.
 
-5. **Call the workflow** from your CI, once per run, and fan your test jobs out from it. Replace `<sha>` with a full commit SHA from this repo's `trunk`, never a commit you only saw in a fork or a pull request. Copy the `uses:` path exactly: the broker compares it case-sensitively.
+5. **Call the workflow** from your CI, once per run, and fan your test jobs out from it. Replace `<sha>` with the full commit SHA of a release tag from this repo, and put the tag in a comment (`@<sha> # v1.0.0`). Never use a commit you only saw in a fork or a pull request. Copy the `uses:` path exactly: the broker compares it case-sensitively.
 
    ```yaml
    name: Tests
@@ -211,4 +211,4 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 
 ## Updating
 
-A new version of this workflow reaches your repo only when you bump the SHA in your `uses:` line, by hand or through Dependabot. Review the diff of this file before you bump: the job it changes holds `id-token: write` in your repo. Only bump to a commit on this repo's `trunk`: GitHub also resolves commits that exist only in a fork, and the broker can't tell them apart.
+A new version of this workflow reaches your repo only when you bump the SHA in your `uses:` line, by hand or through Dependabot ([Versioning](../README.md#versioning)). Review the diff of this file before you bump: the job it changes holds `id-token: write` in your repo. Only bump to a commit on this repo's `trunk`: GitHub also resolves commits that exist only in a fork, and the broker can't tell them apart.
