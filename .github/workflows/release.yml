@@ -95,12 +95,6 @@ jobs:
           set -euo pipefail
           shopt -s inherit_errexit
 
-          # trunk may have moved while the run waited for approval.
-          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/trunk" --jq .object.sha)
-          if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo "::error::trunk has moved on since this run started. Delete the draft $TAG on the Releases page, then run the workflow again."
-            exit 1
-          fi
           # The draft must still be this run's: same tag, same commit, unpublished, no assets. Its notes may have been edited.
           got=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.draft, .tag_name, .target_commitish, (.assets | length)] | @tsv')
           if [[ "$got" != "true"$'\t'"$TAG"$'\t'"$GITHUB_SHA"$'\t'0 ]]; then
@@ -116,6 +110,12 @@ jobs:
             exit 1
           fi
 
+          # trunk may have moved while the run waited for approval. Checked last, right before publishing.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/trunk" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::trunk has moved on since this run started. Delete the draft $TAG on the Releases page, then run the workflow again."
+            exit 1
+          fi
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --silent \
             -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=false -f make_latest=true
 
