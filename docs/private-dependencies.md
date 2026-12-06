@@ -1,6 +1,6 @@
 # Private dependencies
 
-`.github/workflows/private-dependencies.yml` gives a repo's CI the private dependencies it was granted, without a long-lived token in the repo. It replaces the `ORG_DOWNLOADS` token.
+`.github/workflows/private-dependencies.yml` gives a repo's CI the private dependencies it was granted, without a long-lived token in the repo. It replaces the tokens and secrets CI used to download private dependencies, such as the woocommerce org's `ORG_DOWNLOADS`.
 
 - [How it works](#how-it-works)
 - [Private consumers: onboarding](#private-consumers-onboarding)
@@ -28,7 +28,7 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
 2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins` packages, ask the broker's owners instead: those grants live in the broker.
-3. **Get the broker's GitHub App onto your repo and each dependency.** An org owner adds them to the app's selected repositories. The app reads files and metadata; it never writes.
+3. **Ask for the broker's GitHub App on your repo and each dependency.** File a request on the Systems Requests P2, or ask Quality Ops. The app is only ever installed on selected repositories. It reads files and metadata; it never writes.
 4. **Add `.github/a8c-apps.json` to your repo** and merge it. The broker reads it from the head of the default branch, so a change takes effect only once it merges. Keep any other top-level keys the file already has.
 
    ```json
@@ -55,6 +55,8 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
 
 5. **Call the workflow** from your CI, once per run, and fan your test jobs out from it. Replace `<sha>` with the full commit SHA of a release tag from this repo, and put the tag in a comment (`@<sha> # v1.0.0`). Never use a commit you only saw in a fork or a pull request. Copy the `uses:` path exactly: the broker compares it case-sensitively.
 
+   The workflow below is an example of the shape, not a file to copy whole. Keep the `deps` and `cleanup` jobs as they are, apart from `<sha>`. The `test` job stands in for your own jobs.
+
    ```yaml
    name: Tests
    on:
@@ -65,12 +67,14 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
    permissions: {}
 
    jobs:
+     # Keep as is. Replace only <sha>.
      deps:
        name: Private dependencies
        permissions:
          id-token: write
        uses: Automattic/a8c-workflows/.github/workflows/private-dependencies.yml@<sha>
 
+     # Example: your own test jobs. Each one that needs the files keeps `needs: deps` and the download-artifact step.
      test:
        needs: deps
        runs-on: ubuntu-24.04
@@ -84,9 +88,12 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
            with:
              name: ${{ needs.deps.outputs.artifact-name }}
              path: ${{ runner.temp }}/private-dependencies
+         # Example: unpacks the box-packer archive from the config above. Use your own entries' paths
+         # (see "What's in the artifact" below).
          - run: unzip -q "$RUNNER_TEMP/private-dependencies/woocommerce/box-packer/archives/1.4.1.zip" -d "$RUNNER_TEMP/box-packer"
          # ... your tests
 
+     # Keep as is, with every job that uses the files in `needs`.
      # Deletes this run's private dependencies artifacts once the tests are done, whatever happened to them.
      # Without it they expire after one day.
      cleanup:
@@ -184,13 +191,13 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 
 | Code | What it means | What to do |
 | -- | -- | -- |
-| `not_authorized` | The request was refused before your repo was verified. Deliberately vague. | Check that you call the workflow pinned to a full commit SHA, from a `push`, `pull_request`, `schedule` or `workflow_dispatch` event, on a GitHub-hosted runner. Pull requests from forks, `merge_group`, `pull_request_target` and `workflow_run` are always refused. Then ask an org owner whether the broker's app is installed on your repo with "selected repositories". If all of that holds, ask the broker's owners, with the request ID. |
+| `not_authorized` | The request was refused before your repo was verified. Deliberately vague. | Check that you call the workflow pinned to a full commit SHA, from a `push`, `pull_request`, `schedule` or `workflow_dispatch` event, on a GitHub-hosted runner. Pull requests from forks, `merge_group`, `pull_request_target` and `workflow_run` are always refused. Then ask Quality Ops whether the broker's app is installed on your repo. If all of that holds, ask the broker's owners, with the request ID. |
 | `temporarily_unavailable` | The broker couldn't reach GitHub. | The workflow tries twice more on its own. If it still fails, rerun the job. |
 | `rate_limited` | Too many requests from your repo or run. | Wait a few minutes and rerun. |
 | `config_missing` | Your default branch has no `.github/a8c-apps.json`. | Add one ([onboarding](#private-consumers-onboarding)) and merge it. |
 | `config_invalid` | Your `.github/a8c-apps.json` breaks a rule. The message names the entry and field. | Fix it and check it against the schema. A change takes effect once it's on the default branch. |
 | `dependency_org_not_accepted` | A dependency's org isn't served by the broker. The message lists the orgs that are. | Remove the entry, or ask the broker's owners about that org. |
-| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask an org owner whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins` slugs, ask the broker's owners. If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
+| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask Quality Ops whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins` slugs, ask the broker's owners. If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
 | `grant_names_old_repo` | A grant has your repo ID under another name, usually after a rename or transfer. | Ask the dependency's owners to change `consumer` to the name in the message. |
 | `grant_visibility_mismatch` | You're granted for another visibility than your repo has now. | Ask the dependency's owners to update the grant's `visibility`. |
 | `grant_not_covered` | You're granted something, but not what this entry asks for. The message lists what you're granted. | Ask for one of those, or ask the owners to extend the grant. |
