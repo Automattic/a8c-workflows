@@ -24,7 +24,7 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 
 ## Private consumers: onboarding
 
-For private and internal repos. Nothing installs itself: each step is a reviewed change.
+For private and internal repos. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
 2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins` packages, ask the broker's owners instead: those grants live in the broker.
@@ -121,6 +121,30 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
    - Keep fork pull request workflows off for private repos (the org's Actions setting). With them on, anyone who can read the repo could fork it, and their pull request's workflow could restore caches saved on its base branch.
    - To rerun, use **Re-run all jobs**. After cleanup, **Re-run failed jobs** finds no cache, and the links have expired anyway.
    - Before you make a private repo public, delete its `private-dependencies-*` caches under Actions > Caches.
+
+### Onboarding with the script
+
+[`bin/private-dependencies-onboard`](../bin/private-dependencies-onboard) runs from a clone of this repo and needs `gh` and `jq`. You need write access to the repo you onboard.
+
+```sh
+bin/private-dependencies-onboard prepare woocommerce/my-plugin \
+  --release woocommerce/automatewoo gha-dev-build automatewoo.zip \
+  --archive woocommerce/box-packer 1.4.1 \
+  --slugs woocommerce/all-plugins woocommerce-memberships
+```
+
+`prepare` looks up each repo ID, then:
+
+1. **Checks your default branch's protection,** and stops if any of these is missing. Ask an org owner to fix it:
+   - a ruleset that requires pull requests, with at least one approval, stale approvals dismissed, approval of the latest push and code owner review;
+   - nobody but org and repo admins can bypass it, and only through pull requests;
+   - `CODEOWNERS` gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
+2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json` and a `private-dependencies-check.yml` workflow you run by hand. The workflow calls this one pinned to the latest release, or to `trunk` before the first one. Pass `--dry-run` to print the files without opening the PR.
+3. **Prints the grant each dependency needs,** and lists your workflows that still use `ORG_DOWNLOADS`.
+
+Once the PR has merged and the grants are in, run `bin/private-dependencies-onboard install woocommerce/my-plugin`. If you're an org owner or manage the broker's app, it adds the app to your repo and its dependencies. Otherwise it prints a request to post on the Systems Requests P2. Then run the check workflow, and move the `deps` and `cleanup` jobs into your test workflows (step 5 above).
+
+Using an agent? Point it at this page and have it run the script. A check that fails is a reason to stop and ask, not to edit around it.
 
 ### Inputs and outputs
 
