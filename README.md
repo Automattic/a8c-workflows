@@ -2,23 +2,34 @@
 
 Public reusable GitHub Actions workflows shared across Automattic.
 
-This repo is public so that any Automattic org can call its workflows: a reusable workflow in a private repo can only be called from its own org. Everything here is readable by anyone, so it must never hold a secret.
+This repo is public so that any Automattic repo can call its workflows, whatever its org, enterprise or visibility: a public repo can't call a reusable workflow from a private or internal one. Everything here is readable by anyone, so it must never hold a secret.
 
 ## Workflows
 
 | Workflow | What it does | Docs |
 | -- | -- | -- |
-| _None yet._ | | |
+| [`private-dependencies.yml`](.github/workflows/private-dependencies.yml) | Downloads a repo's granted private dependencies through the private dependencies broker on WordPress.com, without a stored token, and hands them to later jobs as a one-day artifact. | [docs/private-dependencies.md](docs/private-dependencies.md) |
+
+Schemas for config files these workflows read are in [`schemas/`](schemas/).
 
 ## Rules for every workflow
 
 - **No secrets.** Nothing in this repo is secret: no tokens, keys, internal hostnames or credentials, not even in examples. A workflow that needs a credential gets it at run time, for example through the caller's OIDC token, never from this repo. Don't declare `secrets:` inputs unless the workflow can't work without one, and say why in its docs.
 - **Actions pinned to a full commit SHA,** with the version in a comment: `uses: actions/checkout@<40-hex sha> # v7.0.1`. No tags or branches, including for actions from this repo.
 - **Minimal `permissions`.** Set `permissions: {}` at the top of the workflow and grant each job only what it uses.
-- **Callers pin to a full commit SHA:** `uses: Automattic/a8c-workflows/.github/workflows/<file>.yml@<40-hex sha>`. Never `@trunk` or a tag: a branch would let a change here reach every caller with no review on their side. Callers bump the SHA by hand or through Dependabot.
+- **Privileged jobs run no caller code.** A job that holds `id-token: write`, a secret or any write permission doesn't check out or run the caller's code, scripts, dependencies or artifacts, and runs only on GitHub-hosted runners. Work on caller code goes in a separate job without those permissions.
+- **Reusable only.** Shared workflows here trigger on `workflow_call`. Nothing in this repo uses `pull_request_target` or `workflow_run`.
+- **Third-party actions need a reason.** Prefer GitHub's own actions (`actions/*`). A third-party action in a privileged job needs a security review.
+- **Callers pin to a full commit SHA:** `uses: Automattic/a8c-workflows/.github/workflows/<file>.yml@<40-hex sha>`. Never `@trunk` or a tag: a branch would let a change here reach every caller with no review on their side. Put the release tag in a comment (`@<sha> # v1.2.0`) so Dependabot can propose bumps.
 - **Callers don't pass `secrets: inherit`.** A workflow here gets only the secrets it declares and the caller passes explicitly.
 - **No untrusted input in `run:`.** Pass inputs and event fields through `env:`, never `${{ }}` inside a script.
 - **Each workflow has docs** in `docs/<workflow>.md`: what it does, its inputs and outputs, a copy-paste caller example, and every way it can fail.
+
+## Versioning
+
+Releases are tagged `vMAJOR.MINOR.PATCH` for the whole repo, on `trunk`, with release notes that name the workflows that changed. A breaking change to any workflow's inputs, outputs or behaviour bumps the major version. A tag is never moved or reused.
+
+Callers pin the tag's full commit SHA with the tag in a comment, and a `github-actions` entry in their `.github/dependabot.yml` proposes the bumps. Review the diff before merging a bump: a workflow here may hold permissions in your repo.
 
 ## Adding a workflow
 
@@ -26,3 +37,7 @@ This repo is public so that any Automattic org can call its workflows: a reusabl
 2. Add the workflow at `.github/workflows/<name>.yml`, its docs at `docs/<name>.md`, a row in the table above, and its owners to `.github/CODEOWNERS`.
 3. Check it with [`actionlint`](https://github.com/rhysd/actionlint) and [`shellcheck`](https://www.shellcheck.net/).
 4. Get a review from the repo's owners and the workflow's owners. Changes to a workflow that holds `id-token: write` or any write permission also need a security review.
+
+In `CODEOWNERS` the last matching line wins, so a workflow's line replaces the repo-wide owners for its files. Listing several teams on one line lets any one of them approve; if two teams must both approve, that needs a separate required-reviewers rule.
+
+`trunk` must only change through reviewed pull requests: code-owner approval, stale approvals dismissed, the latest push approved, and nobody can bypass that. Some callers (the private dependencies broker, for one) trust a workflow here only because of it.

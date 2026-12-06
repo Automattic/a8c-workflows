@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Automattic/a8c-workflows/trunk/schemas/a8c-apps.schema.json",
+  "title": ".github/a8c-apps.json: private dependencies",
+  "description": "The keys of .github/a8c-apps.json that the private dependencies broker reads. Other top-level keys belong to other tools and are allowed. It checks whichever of these keys are present: a consumer's file needs privateDependencies, a dependency's needs privateDependencyGrants. The broker also refuses what a schema can't express: duplicate keys in any object (also after unescaping, so \"\\u0061\" repeats \"a\"), numbers written with a decimal point or exponent (1.0, 1e3), a file over 64 KB, and nesting deeper than 8 levels. The schema is stricter than the broker in a few corner cases, such as an explicit null visibility. Docs: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md",
+  "type": "object",
+  "properties": {
+    "privateDependencies": {
+      "description": "Consumer side: what this repo downloads. 1 to 20 entries, no two the same.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/releaseEntry" },
+          { "$ref": "#/$defs/archiveEntry" },
+          { "$ref": "#/$defs/slugsEntry" }
+        ]
+      }
+    },
+    "downloadWorkflows": {
+      "description": "Consumer side, optional: replaces the default list of workflows allowed to download for this repo. Each path is in this repo or in one of the broker's shared workflow repos. Own-repo paths only count while an org ruleset requires reviewed PRs on this repo's default branch.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": { "$ref": "#/$defs/workflowPath" }
+    },
+    "privateDependencyGrants": {
+      "description": "Dependency side: which consumer repos may download what from this repo. At most 500 grants. A single malformed grant voids every grant in the file.",
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/releaseGrant" },
+          { "$ref": "#/$defs/archiveGrant" }
+        ]
+      }
+    }
+  },
+  "dependentRequired": {
+    "downloadWorkflows": ["privateDependencies"]
+  },
+  "$defs": {
+    "repo": {
+      "description": "owner/name, as GitHub spells it today.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\\/(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$"
+    },
+    "repoId": {
+      "description": "The repository's numeric id: gh api repos/<owner>/<name> -q .id. Write it as a plain integer (no decimal point or exponent).",
+      "type": "integer",
+      "minimum": 1
+    },
+    "tag": {
+      "description": "A tag name: up to 5 slash-separated segments, no \"..\".",
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._+-]{0,99}(?:\\/[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,99}){0,4}$"
+    },
+    "asset": {
+      "description": "A release asset's file name.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$"
+    },
+    "slug": {
+      "description": "A plugin slug.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,99}$"
+    },
+    "workflowPath": {
+      "description": "owner/repo/.github/workflows/<file>.yml",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100}\\/\\.github\\/workflows\\/[A-Za-z0-9._-]{1,100}\\.ya?ml$"
+    },
+    "releaseEntry": {
+      "description": "One asset from one release. `release` is a tag name or `latest`.",
+      "type": "object",
+      "properties": {
+        "repo": { "$ref": "#/$defs/repo" },
+        "repoId": { "$ref": "#/$defs/repoId" },
+        "release": { "$ref": "#/$defs/tag" },
+        "asset": { "$ref": "#/$defs/asset" }
+      },
+      "required": ["repo", "repoId", "release", "asset"],
+      "additionalProperties": false
+    },
+    "archiveEntry": {
+      "description": "The source archive (ZIP) of one tag. Not `latest`.",
+      "type": "object",
+      "properties": {
+        "repo": { "$ref": "#/$defs/repo" },
+        "repoId": { "$ref": "#/$defs/repoId" },
+        "archive": { "allOf": [{ "$ref": "#/$defs/tag" }, { "not": { "const": "latest" } }] }
+      },
+      "required": ["repo", "repoId", "archive"],
+      "additionalProperties": false
+    },
+    "slugsEntry": {
+      "description": "Plugin packages from the org's all-plugins repo (woocommerce/all-plugins). Grants for these live in the broker, not in a grants file.",
+      "type": "object",
+      "properties": {
+        "repo": { "$ref": "#/$defs/repo" },
+        "repoId": { "$ref": "#/$defs/repoId" },
+        "slugs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/slug" }
+        }
+      },
+      "required": ["repo", "repoId", "slugs"],
+      "additionalProperties": false
+    },
+    "grantCommon": {
+      "type": "object",
+      "properties": {
+        "consumer": { "$ref": "#/$defs/repo" },
+        "consumerId": { "$ref": "#/$defs/repoId" },
+        "visibility": {
+          "description": "The consumer's visibility. Must match it exactly. Defaults to private.",
+          "enum": ["private", "internal", "public"],
+          "default": "private"
+        }
+      },
+      "required": ["consumer", "consumerId"]
+    },
+    "releaseGrant": {
+      "description": "Lets the consumer download these asset names from any release of this repo, pre-releases included.",
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/grantCommon" }],
+      "properties": {
+        "consumer": true,
+        "consumerId": true,
+        "visibility": true,
+        "release": {
+          "type": "object",
+          "properties": {
+            "assets": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 50,
+              "items": { "$ref": "#/$defs/asset" }
+            }
+          },
+          "required": ["assets"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["release"],
+      "additionalProperties": false
+    },
+    "archiveGrant": {
+      "description": "Lets the consumer download the source archive of any tag of this repo: a whole-repo grant.",
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/grantCommon" }],
+      "properties": {
+        "consumer": true,
+        "consumerId": true,
+        "visibility": true,
+        "archive": { "const": true }
+      },
+      "required": ["archive"],
+      "additionalProperties": false
+    }
+  }
+}
