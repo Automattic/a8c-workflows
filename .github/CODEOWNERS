@@ -1,3 +1,7 @@
 # Owners of everything in this repo. A workflow owned by another team gets its own line below, which replaces
 # this one for its files: list every team whose approval those files need.
 * @nerrad @Automattic/qualityops
+
+# Documentation has no owners, so docs-only PRs need no code owner review.
+*.md
+/docs/
