@@ -15,8 +15,8 @@
 1. The workflow's job asks GitHub for an OIDC token for the broker, a WordPress.com endpoint (`POST https://public-api.wordpress.com/wpcom/v2/github-actions/private-dependencies`).
 2. The broker checks the token, then reads the calling repo's `.github/a8c-apps.json` from the head of its default branch to see what it wants.
 3. For each entry, the broker checks the dependency repo's grants, also in its `.github/a8c-apps.json`, and returns a short-lived download link. It never returns a token.
-4. The job downloads each file, checks its digest, SHA and size, and uploads all files as an artifact that expires after one day.
-5. The caller's test jobs download that artifact. They never hold `id-token: write`.
+4. The job downloads each file, checks its digest, SHA and size, and saves all files to an Actions cache for this run.
+5. The caller's test jobs restore that cache. They never hold `id-token: write`.
 
 The broker serves this workflow only when it's called pinned to a full commit SHA (`@<40 hex characters>`), for `push`, `pull_request`, `schedule` and `workflow_dispatch` events, on GitHub-hosted runners. Pull requests from forks get nothing.
 
@@ -74,7 +74,7 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
          id-token: write
        uses: Automattic/a8c-workflows/.github/workflows/private-dependencies.yml@<sha>
 
-     # Example: your own test jobs. Each one that needs the files keeps `needs: deps` and the download-artifact step.
+     # Example: your own test jobs. Each one that needs the files keeps `needs: deps` and the cache restore step.
      test:
        needs: deps
        runs-on: ubuntu-24.04
@@ -84,21 +84,23 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
            with:
              persist-credentials: false
-         - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+         # Keep the path and this actions/cache version: the cache matches only with the ones it was saved with.
+         - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
            with:
-             name: ${{ needs.deps.outputs.artifact-name }}
+             key: ${{ needs.deps.outputs.cache-key }}
              path: ${{ runner.temp }}/private-dependencies
+             fail-on-cache-miss: true
          # Example: unpacks the box-packer archive from the config above. Use your own entries' paths
-         # (see "What's in the artifact" below).
+         # (see "What's in the cache" below).
          - run: unzip -q "$RUNNER_TEMP/private-dependencies/woocommerce/box-packer/archives/1.4.1.zip" -d "$RUNNER_TEMP/box-packer"
          # ... your tests
 
      # Keep as is, with every job that uses the files in `needs`.
-     # Deletes this run's private dependencies artifacts once the tests are done, whatever happened to them.
-     # Without it they expire after one day.
+     # Deletes this run's private dependencies cache once the tests are done, whatever happened to them.
+     # Without it the cache stays until GitHub evicts it, a week after its last use.
      cleanup:
        needs: [deps, test]
-       if: always()
+       if: always() && needs.deps.outputs.cache-key != ''
        runs-on: ubuntu-24.04
        permissions:
          actions: write
@@ -106,30 +108,28 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
          - shell: bash
            env:
              GH_TOKEN: ${{ github.token }}
+             KEY: ${{ needs.deps.outputs.cache-key }}
            run: |
-             ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
-               -q '.artifacts[] | select(.name | test("^private-dependencies-[0-9]+$")) | .id')"
-             for id in $ids; do
-               gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" ||
-                 echo "::warning::Couldn't delete artifact $id. It expires within a day."
-             done
+             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" ||
+               echo "::warning::Couldn't delete the cache $KEY. Delete it under Actions > Caches."
    ```
 
    - Grant `id-token: write` on the calling job only, never workflow-wide, and never to a job that runs your code.
    - Don't pass `secrets: inherit`. The workflow needs no secrets.
-   - Keep the files outside the workspace, under `${{ runner.temp }}`, and never under a path you cache or upload. Anyone who can read the repo can download an artifact or cache while it exists.
-   - To rerun, use **Re-run all jobs**. After cleanup, **Re-run failed jobs** finds no artifact, and the links have expired anyway.
-   - Before you make a private repo public, wait a day or delete its artifacts: they become public with it.
+   - Keep the files outside the workspace, under `${{ runner.temp }}`, and never upload them as an artifact or save them to another cache. Anyone who can read the repo can download an artifact.
+   - The cache has no download in the UI or the API: only workflow runs in your repo can restore it. A run can restore caches saved on its own ref and on the default branch, so a cache saved by a default-branch run (`push`, `schedule`, a dispatch on trunk) is open to every branch's runs until cleanup deletes it. Keep the cleanup job.
+   - Keep fork pull request workflows off for private repos (the org's Actions setting). With them on, anyone who can read the repo could fork it, and their pull request's workflow could restore caches saved on its base branch.
+   - To rerun, use **Re-run all jobs**. After cleanup, **Re-run failed jobs** finds no cache, and the links have expired anyway.
+   - Before you make a private repo public, delete its `private-dependencies-*` caches under Actions > Caches.
 
 ### Inputs and outputs
 
 | | Name | Default | |
 | -- | -- | -- | -- |
-| Input | `artifact-name` | `private-dependencies` | Prefix of the artifact's name. Change the pattern in the cleanup job to match, and don't name your own artifacts `<prefix>-<number>`. |
-| Output | `artifact-name` | | The artifact's name: `<prefix>-<run attempt>`, so a rerun never collides with an earlier attempt's artifact. |
-| Output | `artifact-id` | | The artifact's ID. |
+| Input | `cache-key-prefix` | `private-dependencies` | Prefix of the cache key. Don't save your own caches as `<prefix>-<number>-<number>`. |
+| Output | `cache-key` | | The cache key: `<prefix>-<run ID>-<run attempt>`. Caches can't be overwritten, so each run and attempt gets its own. |
 
-### What's in the artifact
+### What's in the cache
 
 | Kind | Path |
 | -- | -- |
@@ -141,9 +141,9 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
 
 ## Public consumers
 
-**Not available yet.** This workflow refuses to run in a public repo: its artifact would be public, and anyone could download your dependencies while it exists.
+**Not available yet.** This workflow refuses to run in a public repo. Anyone can list a public repo's cache keys, and fork pull requests, which public repos run, can restore caches saved on their base branch.
 
-In a public repo the download has to happen inside the test job, before any of the repo's code runs, so the files never pass through an artifact. That download will live in the org's shared test workflows (for woocommerce, `woocommerce/.github`), which the broker will accept for public consumers. Until those are built and listed here, public repos can't use the broker.
+In a public repo the download has to happen inside the test job, before any of the repo's code runs, so the files never pass through an artifact or a cache. That download will live in the org's shared test workflows (for woocommerce, `woocommerce/.github`), which the broker will accept for public consumers. Until those are built and listed here, public repos can't use the broker.
 
 Know what that will mean: code in the test job (yours, and any Composer, npm or action code it runs) can read the files, and can ask GitHub for OIDC tokens while it runs. A public consumer's grants also need `"visibility": "public"`, which each dependency's owners have to agree to.
 
