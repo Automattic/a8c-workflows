@@ -96,8 +96,9 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
          # ... your tests
 
      # Keep as is, with every job that uses the files in `needs`.
-     # Deletes this run's private dependencies cache once the tests are done, whatever happened to them.
-     # Without it the cache stays until GitHub evicts it, a week after its last use.
+     # Deletes this run's private dependencies cache once the tests are done, whatever happened to them,
+     # and any that earlier runs left behind. Without it a cache stays until GitHub evicts it, a week after
+     # its last use. The job fails when this run's cache can't be deleted, so a leftover shows in the run.
      cleanup:
        needs: [deps, test]
        if: always() && needs.deps.outputs.cache-key != ''
@@ -110,8 +111,13 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
              GH_TOKEN: ${{ github.token }}
              KEY: ${{ needs.deps.outputs.cache-key }}
            run: |
-             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" ||
-               echo "::warning::Couldn't delete the cache $KEY. Delete it under Actions > Caches."
+             # Older than 6 hours: longer than any run needs its cache.
+             gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json key,createdAt \
+               --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
+               while read -r old; do
+                 gh cache delete "$old" --repo "$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache $old."
+               done
+             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
    ```
 
    - Grant `id-token: write` on the calling job only, never workflow-wide, and never to a job that runs your code.
@@ -141,7 +147,7 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin \
    - `CODEOWNERS` gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
 
    `bin/private-dependencies-onboard ruleset` prints a ruleset that nobody can bypass and that covers the first two. When the check fails, it prints the command a repo admin runs to add it, and a `CODEOWNERS` line to add through a PR.
-   For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and `pull_request_target` workflows ([Public consumers](#public-consumers)).
+   For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
 2. **Warns about dependencies the broker would refuse:** each one needs an org ruleset on its default branch that requires an approval, dismisses stale approvals and requires approval of the latest push.
 3. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. Pass `--dry-run` to print the file without opening the PR.
 4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the cache, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to.
@@ -174,16 +180,16 @@ Using an agent? Point it at this page and have it run the script. A check that f
 
 The workflow serves public repos with the same jobs. What's different:
 
-- **Anyone can read the run's logs and list its cache keys.** The workflow masks the links and never prints the files. Don't print or upload them in your own jobs either: a public repo's artifacts are public.
+- **Anyone can read the run's logs and list its cache keys.** The workflow masks the links and never prints the files. Don't print or upload them in your own jobs either: a public repo's artifacts are public. That includes E2E traces, reports and debug logs, which can hold the plugins' scripts, styles and paths.
 - **Fork pull requests can restore caches saved on the branch they target.** A fork pull request's workflow runs in your repo, so it can restore the `private-dependencies-*` cache of a `push`, `schedule` or release run on trunk until cleanup deletes it. (A pull request run's cache is scoped to that pull request, and no fork can restore it.) So:
   - Set **Approval for running fork pull request workflows from contributors** to **Require approval for all external contributors**, in the repo's or the org's Settings > Actions > General.
-  - Before you approve a fork pull request's run, check that it changes nothing under `.github/`. A changed workflow or action can restore the cache.
+  - Before you approve a fork pull request's run, read its whole diff, not just `.github/`. The run's code can restore the cache whatever file it's in: a test, a Composer or npm script, or a hook can read the cache token from the runner, and wait hours for a trunk run's cache to appear.
   - Org members don't need approval. Grant a public consumer only dependencies that every org member can already read.
   - Outside collaborators on the repo don't need approval either. Don't add any who can't read the dependencies.
-- **`pull_request_target` workflows can restore the default branch's caches.** Make sure none of them runs code from the pull request.
+- **Workflows outsiders can trigger run on your branches without approval.** `pull_request_target` runs the target branch's workflow, and `issue_comment` and `workflow_run` run the default branch's, so they can restore those branches' caches. Make sure none of them, on any branch, runs code from a pull request or a comment.
 - **Grants need `"visibility": "public"`**, which each dependency's owners have to agree to ([Grants](#grants)).
 
-[The onboarding script](#onboarding-with-the-script) checks the approval setting, and warns about outside collaborators and `pull_request_target` workflows.
+[The onboarding script](#onboarding-with-the-script) checks the approval setting, and warns about outside collaborators and about default-branch workflows that outsiders can trigger.
 
 ## Grants
 

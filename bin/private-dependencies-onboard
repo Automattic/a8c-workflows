@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Onboards a private or internal repo onto the private dependencies broker.
+# Onboards a repo onto the private dependencies broker.
 # Docs: docs/private-dependencies.md#onboarding-with-the-script
 set -euo pipefail
 
@@ -148,11 +148,11 @@ check_public() {
 		echo "warning: outside collaborators need no approval for fork pull request workflows on $repo: $outside. Make sure each can read every dependency." >&2
 
 	for file in $(api "repos/$repo/contents/.github/workflows?ref=$branch" -q '.[] | select(.type == "file") | .path'); do
-		file_at "$repo" "$file" "$branch" | grep -q pull_request_target && targets+=("$file")
+		file_at "$repo" "$file" "$branch" | grep -Eq 'pull_request_target|issue_comment|workflow_run' && targets+=("$file")
 	done
 	[[ ${#targets[@]} -eq 0 ]] ||
 		printf '%s
-' "warning: these run on pull_request_target, which can restore the default branch's caches. Make sure none runs code from the pull request:" "${targets[@]/#/  }" >&2
+' "warning: outsiders can trigger these, and they can restore $branch's caches. Make sure none runs code from a pull request or a comment, on $branch or any other branch:" "${targets[@]/#/  }" >&2
 }
 
 # A default branch ruleset that passes check_protection. Nobody can bypass it.
