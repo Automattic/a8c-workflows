@@ -241,7 +241,7 @@ deps:
 
 cleanup:
   needs: [deps, <jobs that use the files>]
-  if: always()
+  if: always() && needs.deps.outputs.cache-key != ''
   runs-on: ubuntu-24.04
   permissions:
     actions: write
@@ -249,22 +249,21 @@ cleanup:
     - shell: bash
       env:
         GH_TOKEN: \${{ github.token }}
+        KEY: \${{ needs.deps.outputs.cache-key }}
       run: |
-        ids="\$(gh api --paginate "repos/\$GITHUB_REPOSITORY/actions/runs/\$GITHUB_RUN_ID/artifacts" \\
-          -q '.artifacts[] | select(.name | test("^private-dependencies-[0-9]+\$")) | .id')"
-        for id in \$ids; do
-          gh api --method DELETE "repos/\$GITHUB_REPOSITORY/actions/artifacts/\$id" ||
-            echo "::warning::Couldn't delete artifact \$id. It expires within a day."
-        done
+        gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY" ||
+          echo "::warning::Couldn't delete the cache \$KEY. Delete it under Actions > Caches."
 EOF
 	echo
 	echo "2. In each job that uses the files, add \`needs: deps\` and this step before anything reads them:"
 	echo
 	fenced yaml <<'EOF'
-- uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+# Keep the path and this actions/cache version: the cache matches only with the ones it was saved with.
+- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with:
-    name: ${{ needs.deps.outputs.artifact-name }}
+    key: ${{ needs.deps.outputs.cache-key }}
     path: ${{ runner.temp }}/private-dependencies
+    fail-on-cache-miss: true
 EOF
 	echo
 	echo "   The files land at:"

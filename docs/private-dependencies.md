@@ -143,7 +143,7 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin \
    `bin/private-dependencies-onboard ruleset` prints a ruleset that nobody can bypass and that covers the first two. When the check fails, it prints the command a repo admin runs to add it, and a `CODEOWNERS` line to add through a PR.
 2. **Warns about dependencies the broker would refuse:** each one needs an org ruleset on its default branch that requires an approval, dismisses stale approvals and requires approval of the latest push.
 3. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. Pass `--dry-run` to print the file without opening the PR.
-4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the artifact, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to.
+4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the cache, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to.
 
 Then:
 
