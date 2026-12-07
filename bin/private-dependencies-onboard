@@ -132,6 +132,29 @@ check_protection() {
 	echo "Branch protection on $repo's $branch: OK."
 }
 
+# What a public consumer needs on top: fork pull request workflows can restore caches saved on the
+# branch they target, so outsiders' runs need approval ($DOCS#public-consumers).
+check_public() {
+	local repo=$1 branch=$2 policy outside file targets=()
+	policy=$(api "repos/$repo/actions/permissions/fork-pr-contributor-approval" -q .approval_policy) ||
+		die "can't read $repo's approval setting for fork pull request workflows. A repo admin has to run this for a public repo."
+	[[ $policy == all_external_contributors ]] ||
+		die "$repo is public and asks approval only from $policy for fork pull request workflows. Set it to \"Require approval for all external contributors\" in Settings > Actions > General ($DOCS#public-consumers)."
+	echo "Fork pull request workflows on $repo need approval from every external contributor: OK."
+
+	outside=$(api "repos/$repo/collaborators?affiliation=outside&per_page=100" -q '[.[].login] | join(", ")') ||
+		echo "warning: can't list $repo's outside collaborators. They need no approval for fork pull request workflows." >&2
+	[[ -z $outside ]] ||
+		echo "warning: outside collaborators need no approval for fork pull request workflows on $repo: $outside. Make sure each can read every dependency." >&2
+
+	for file in $(api "repos/$repo/contents/.github/workflows?ref=$branch" -q '.[] | select(.type == "file") | .path'); do
+		file_at "$repo" "$file" "$branch" | grep -q pull_request_target && targets+=("$file")
+	done
+	[[ ${#targets[@]} -eq 0 ]] ||
+		printf '%s
+' "warning: these run on pull_request_target, which can restore the default branch's caches. Make sure none runs code from the pull request:" "${targets[@]/#/  }" >&2
+}
+
 # A default branch ruleset that passes check_protection. Nobody can bypass it.
 ruleset() {
 	cat <<'EOF'
@@ -376,7 +399,6 @@ prepare() {
 	consumer_id=$(jq .id <<<"$info")
 	visibility=$(jq -r .visibility <<<"$info")
 	branch=$(jq -r .default_branch <<<"$info")
-	[[ $visibility != public ]] || die "$consumer is public. The broker doesn't serve public repos yet ($DOCS#public-consumers)."
 	jq -e '.permissions.push' <<<"$info" >/dev/null || die "you need write access to $consumer."
 
 	existing=$(file_at "$consumer" "$CONFIG" "$branch")
@@ -387,6 +409,7 @@ prepare() {
 		existing='{}'
 	fi
 	check_protection "$consumer" "$branch"
+	[[ $visibility != public ]] || check_public "$consumer" "$branch"
 	check_dependencies "$entries"
 
 	config=$(jq --argjson e "$entries" '. + { privateDependencies: $e }' <<<"$existing")
