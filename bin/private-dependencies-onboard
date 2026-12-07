@@ -1,0 +1,532 @@
+#!/usr/bin/env bash
+# Onboards a private or internal repo onto the private dependencies broker.
+# Docs: docs/private-dependencies.md#onboarding-with-the-script
+set -euo pipefail
+
+WORKFLOW_REPO=Automattic/a8c-workflows
+WORKFLOW_FILE=.github/workflows/private-dependencies.yml
+CONFIG=.github/a8c-apps.json
+BRANCH=add/private-dependencies
+ALL_PLUGINS=woocommerce/all-plugins
+DOCS=https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md
+REPO_RE='^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$'
+
+usage() {
+	cat <<'EOF'
+Usage:
+  bin/private-dependencies-onboard prepare <owner/repo> [--dry-run] [--workflow-sha <sha>] <dependency>...
+  bin/private-dependencies-onboard request-app <owner/repo>
+  bin/private-dependencies-onboard guide <owner/repo> [--workflow-sha <sha>]
+  bin/private-dependencies-onboard ruleset
+
+<dependency> is one of:
+  --release <owner/repo> <tag|latest> <asset>   a release asset
+  --archive <owner/repo> <tag>                  a tag's source archive
+  --slugs woocommerce/all-plugins <slug,...>    plugin packages
+
+prepare      Checks the repo's default branch protection, opens a draft PR that adds
+             .github/a8c-apps.json, and prints the grant each dependency needs and how
+             to use the files in CI. --dry-run prints the file without opening the PR.
+request-app  Prints the request to add the broker's GitHub App to the repo and its
+             dependencies.
+guide        Prints how to use the files in CI, from the repo's config.
+ruleset      Prints a default branch ruleset that passes prepare's protection check.
+EOF
+}
+
+die() {
+	echo "error: $*" >&2
+	exit 1
+}
+
+# The broker's GitHub App in each org it serves.
+app_slug() {
+	case "$1" in
+	woocommerce) echo woocommerce-private-deps ;;
+	*) return 1 ;;
+	esac
+}
+
+# gh api prints the error body to stdout when it fails, so keep output only on success.
+api() {
+	local out
+	out=$(gh api "$@" 2>/dev/null) && echo "$out"
+}
+
+repo_info() {
+	gh api "repos/$1" 2>/dev/null || die "can't read $1. Check the name, and that you have access to it."
+}
+
+# Prints a file from a repo's branch, or nothing if it doesn't exist.
+file_at() {
+	api "repos/$1/contents/$2?ref=$3" -q '.content | gsub("\n"; "") | @base64d' || true
+}
+
+# The last CODEOWNERS line matching a path wins. A matching line with no owners
+# leaves the path unowned. Patterns follow gitignore rules, minus negation.
+owned() {
+	jq -n --arg path "$2" '
+		def glob_re:
+			endswith("/") as $dir
+			| rtrimstr("/")
+			| ((startswith("/")) or (ltrimstr("/") | contains("/"))) as $anchored
+			| ltrimstr("/")
+			| gsub("(?<c>[.+^$(){}\\[\\]|\\\\])"; "\\\(.c)")
+			| gsub("\\*\\*/"; "\u0001") | gsub("/\\*\\*"; "\u0002") | gsub("\\*\\*"; "\u0003")
+			| gsub("\\*"; "[^/]*") | gsub("\\?"; "[^/]")
+			| gsub("\u0001"; "(.*/)?") | gsub("\u0002"; "(/.*)?") | gsub("\u0003"; ".*")
+			| (if $anchored then "^" else "^(.*/)?" end) + . + (if $dir then "/.*$" else "(/.*)?$" end);
+		[ $ARGS.positional[0] | split("\n")[]
+			| sub("(^|\\s+)#.*$"; "") | [splits("\\s+")] | map(select(length > 0))
+			| select(length > 0)
+			| { pattern: .[0], owners: .[1:] } ]
+		| map(select(. as $l | $path | test($l.pattern | glob_re)))
+		| (last // { owners: [] }).owners | length > 0
+	' --args "$1" | grep -q true
+}
+
+check_protection() {
+	local repo=$1 branch=$2 problems=() ids id ruleset ok='' codeowners path
+	# One ruleset has to require all of this, so bypassing another doesn't skip any of it.
+	ids=$(gh api "repos/$repo/rules/branches/$branch" -q '[.[] | select(.type == "pull_request" and (.parameters
+		| .required_approving_review_count >= 1 and .dismiss_stale_reviews_on_push
+		and .require_last_push_approval and .require_code_owner_review)) | .ruleset_id] | unique[]')
+	for id in $ids; do
+		ruleset=$(gh api "repos/$repo/rulesets/$id")
+		if ! jq -e 'has("bypass_actors")' <<<"$ruleset" >/dev/null; then
+			echo "warning: can't see who can bypass ruleset $id. Check it allows only org and repo admins, for pull requests only." >&2
+			ok=1
+		elif jq -e 'all(.bypass_actors[]; (.actor_type == "OrganizationAdmin" or (.actor_type == "RepositoryRole" and .actor_id == 5)) and .bypass_mode == "pull_request")' <<<"$ruleset" >/dev/null; then
+			ok=1
+		fi
+	done
+	if [[ -z $ids ]]; then
+		problems+=("no ruleset requires pull requests with an approval, stale approvals dismissed, approval of the latest push and code owner review")
+	elif [[ -z $ok ]]; then
+		problems+=("rulesets $(paste -sd, - <<<"$ids") require that, but let someone other than org and repo admins bypass them, or bypass them outside pull requests")
+	fi
+
+	for path in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
+		codeowners=$(file_at "$repo" "$path" "$branch")
+		[[ -n $codeowners ]] && break
+	done
+	if [[ -z $codeowners ]]; then
+		problems+=("no CODEOWNERS file")
+	else
+		owned "$codeowners" "$CONFIG" || problems+=("CODEOWNERS gives $CONFIG no owner")
+		owned "$codeowners" .github/workflows/new.yml || problems+=("CODEOWNERS gives new files in .github/workflows/ no owner")
+	fi
+
+	if [[ ${#problems[@]} -gt 0 ]]; then
+		printf '%s\n' "$repo's $branch isn't protected enough for the broker:" "${problems[@]/#/  - }" "" >&2
+		if printf '%s\n' "${problems[@]}" | grep -qv CODEOWNERS; then
+			printf '%s\n' "Ask a repo admin to add a ruleset that requires all of this. Your other rulesets still apply:" \
+				"  bin/private-dependencies-onboard ruleset | gh api -X POST repos/$repo/rulesets --input -" "" >&2
+		fi
+		if printf '%s\n' "${problems[@]}" | grep -q CODEOWNERS; then
+			printf '%s\n' "Give $CONFIG and .github/workflows/ an owner in CODEOWNERS, through a PR. For example:" \
+				"  /.github/ @$(cut -d/ -f1 <<<"$repo")/<your-team>" "" >&2
+		fi
+		die "fix these first ($DOCS#onboarding-with-the-script)."
+	fi
+	echo "Branch protection on $repo's $branch: OK."
+}
+
+# A default branch ruleset that passes check_protection. Nobody can bypass it.
+ruleset() {
+	cat <<'EOF'
+{
+  "name": "Default branch: reviewed PRs only",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": true,
+        "require_last_push_approval": true,
+        "required_review_thread_resolution": false
+      }
+    }
+  ]
+}
+EOF
+}
+
+# Prints "<sha> <comment>" for the download workflow: the latest release, or trunk's head before the first one.
+workflow_pin() {
+	local sha=${1:-} tag
+	if [[ -z $sha ]]; then
+		if tag=$(api "repos/$WORKFLOW_REPO/releases/latest" -q .tag_name); then
+			sha=$(gh api "repos/$WORKFLOW_REPO/commits/$tag" -q .sha)
+			echo "$sha $tag"
+			return
+		fi
+		sha=$(gh api "repos/$WORKFLOW_REPO/commits/trunk" -q .sha)
+	fi
+	[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "--workflow-sha takes a full 40-character commit SHA."
+	# GitHub resolves commits that only exist in a fork; only accept one on trunk.
+	[[ $(api "repos/$WORKFLOW_REPO/compare/$sha...trunk" -q .status) =~ ^(ahead|identical)$ ]] ||
+		die "$sha isn't on $WORKFLOW_REPO's trunk."
+	echo "$sha trunk"
+}
+
+# The broker refuses a dependency whose default branch no org ruleset protects (an approval, stale
+# approvals dismissed, approval of the latest push). all-plugins grants live in the broker instead.
+check_dependencies() {
+	local dep branch rules
+	for dep in $(jq -r --arg all "$ALL_PLUGINS" '[.[].repo | select(. != $all)] | unique[]' <<<"$1"); do
+		if ! branch=$(api "repos/$dep" -q .default_branch) || ! rules=$(api "repos/$dep/rules/branches/$branch"); then
+			echo "warning: can't read $dep's rulesets. The broker refuses its files unless an org ruleset requires reviewed PRs on its default branch." >&2
+			continue
+		fi
+		jq -e 'any(.[]; .type == "pull_request" and .ruleset_source_type == "Organization" and (.parameters
+			| .required_approving_review_count >= 1 and .dismiss_stale_reviews_on_push and .require_last_push_approval))' <<<"$rules" >/dev/null ||
+			echo "warning: no org ruleset on $dep's $branch requires an approval, dismisses stale approvals and requires approval of the latest push. The broker refuses its files until an org owner adds one." >&2
+	done
+}
+
+# Files in the repo that mention ORG_DOWNLOADS, as path:line: text. Code search misses unindexed
+# repos, so workflows and actions are also read directly.
+org_downloads_lines() {
+	local repo=$1 branch=$2 path
+	{
+		api -X GET search/code -f q="ORG_DOWNLOADS repo:$repo" -q '.items[].path' || true
+		gh api "repos/$repo/git/trees/$branch?recursive=1" \
+			-q '.tree[] | select(.type == "blob" and (.path | test("^\\.github/(workflows|actions)/.*\\.ya?ml$"))) | .path'
+	} | sort -u | while IFS= read -r path; do
+		file_at "$repo" "$path" "$branch" | grep -n ORG_DOWNLOADS | sed "s|^|$path:|" || true
+	done
+}
+
+# Indents stdin by $1 spaces.
+indent() {
+	local pad line
+	printf -v pad '%*s' "$1" ''
+	while IFS= read -r line; do echo "$pad$line"; done
+}
+
+# Prints a fenced block, indented to sit under a list item.
+fenced() {
+	echo '   ```'"${1:-}"
+	indent 3
+	echo '   ```'
+}
+
+# How to use the files in CI, as markdown: the jobs to add, where each file lands, and what to replace.
+guide() {
+	local repo=$1 branch=$2 entries=$3 sha=$4 comment=$5 lines path reusable=''
+	lines=$(org_downloads_lines "$repo" "$branch")
+	while IFS= read -r path; do
+		[[ -n $path ]] || continue
+		reusable+=$(file_at "$repo" "$path" "$branch" | grep -oE 'uses: *[^ ]+/\.github/workflows/[^ ]+' | sed -E "s|^uses: *|$path calls |" || true)
+		reusable+=$'\n'
+	done < <(grep -E '^\.github/workflows/' <<<"$lines" | cut -d: -f1 | sort -u)
+	reusable=$(grep . <<<"$reusable" || true)
+
+	echo "1. In each workflow that needs the files, add these two jobs. Change nothing but the \`needs\` list of \`cleanup\`, which names every job that uses the files:"
+	echo
+	fenced yaml <<EOF
+deps:
+  name: Private dependencies
+  permissions:
+    id-token: write
+  uses: $WORKFLOW_REPO/$WORKFLOW_FILE@$sha # $comment
+
+cleanup:
+  needs: [deps, <jobs that use the files>]
+  if: always() && needs.deps.outputs.cache-key != ''
+  runs-on: ubuntu-24.04
+  permissions:
+    actions: write
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: \${{ github.token }}
+        KEY: \${{ needs.deps.outputs.cache-key }}
+      run: |
+        gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY" ||
+          echo "::warning::Couldn't delete the cache \$KEY. Delete it under Actions > Caches."
+EOF
+	echo
+	echo "2. In each job that uses the files, add \`needs: deps\` and this step before anything reads them:"
+	echo
+	fenced yaml <<'EOF'
+# Keep the path and this actions/cache version: the cache matches only with the ones it was saved with.
+- uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+  with:
+    key: ${{ needs.deps.outputs.cache-key }}
+    path: ${{ runner.temp }}/private-dependencies
+    fail-on-cache-miss: true
+EOF
+	echo
+	echo "   The files land at:"
+	echo
+	jq -r '.[] | .repo as $r
+		| if has("slugs") then .slugs[] | "\($r)/\(.).zip"
+		elif has("archive") then "\($r)/archives/\(.archive | gsub("/"; "%2F")).zip (a GitHub source ZIP: one top-level folder)"
+		else "\($r)/releases/\(.release | gsub("/"; "%2F"))/\(.asset)" end
+		| "$RUNNER_TEMP/private-dependencies/\(.)"' <<<"$entries" | fenced
+	echo
+	if [[ -n $lines ]]; then
+		echo "3. Change what downloads them with \`ORG_DOWNLOADS\` today to use those files. It appears in:"
+		echo
+		fenced <<<"$lines"
+	else
+		echo "3. Change what downloads them today to use those files. Nothing in $repo mentions \`ORG_DOWNLOADS\`."
+	fi
+	if [[ -n $reusable ]]; then
+		echo
+		echo "   These workflows call reusable workflows. One that takes \`ORG_DOWNLOADS\` as a secret has to take the files instead, so ask its owners:"
+		echo
+		fenced <<<"$reusable"
+	fi
+	echo
+	echo "   A script that skips files already in place can be fed by unzipping these files where it looks first. The broker can't replace the token for anything else, such as cloning a branch or installing private packages."
+	echo
+	echo "4. Keep \`id-token: write\` on \`deps\` only, don't pass \`secrets: inherit\`, and keep the files under \`\$RUNNER_TEMP\`, never in a path you cache or upload."
+	echo
+	echo "5. Once nothing uses \`ORG_DOWNLOADS\`, delete the secret from the repo."
+	echo
+	echo "More: $DOCS#private-consumers-onboarding"
+}
+
+# The grants each dependency's owners add, as JSON lines: {repo, grant} or {repo, slugs}.
+grants() {
+	jq -c --arg consumer "$1" --argjson id "$2" --arg vis "$3" --arg all "$ALL_PLUGINS" '
+		group_by(.repo)[] | .[0].repo as $repo
+		| if $repo == $all then { repo: $repo, slugs: ([.[].slugs[]] | unique) }
+		else
+			({ consumer: $consumer, consumerId: $id } + (if $vis == "private" then {} else { visibility: $vis } end)) as $base
+			| ([.[] | select(has("asset")) | .asset] | unique) as $assets
+			| (if $assets != [] then { repo: $repo, grant: ($base + { release: { assets: $assets } }) } else empty end),
+			  (if any(.[]; has("archive")) then { repo: $repo, grant: ($base + { archive: true }) } else empty end)
+		end
+	' <<<"$4"
+}
+
+print_grants() {
+	local line
+	echo
+	echo "Grants each dependency needs ($DOCS#grants):"
+	while IFS= read -r line; do
+		if jq -e 'has("slugs")' <<<"$line" >/dev/null; then
+			jq -r '"\n\(.repo): its grants live in the broker. Ask Quality Ops to grant \(.slugs | join(", "))."' <<<"$line"
+		else
+			jq -r '"\n\(.repo): add to privateDependencyGrants in its .github/a8c-apps.json:\n  \(.grant | tojson)"' <<<"$line"
+		fi
+	done < <(grants "$@")
+}
+
+prepare() {
+	local consumer=${1:-} dry_run='' sha_arg='' entries='[]' info id name kind tag asset slugs
+	[[ $consumer =~ $REPO_RE ]] || die "prepare takes the repo to onboard as owner/name."
+	shift
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+		--dry-run) dry_run=1 && shift ;;
+		--workflow-sha)
+			[[ -n ${2:-} ]] || die "--workflow-sha takes a commit SHA."
+			sha_arg=$2
+			shift 2
+			;;
+		--release | --archive | --slugs)
+			kind=${1#--}
+			[[ ${2:-} =~ $REPO_RE ]] || die "--$kind takes owner/name first."
+			info=$(repo_info "$2")
+			name=$(jq -r .full_name <<<"$info")
+			id=$(jq .id <<<"$info")
+			case "$kind" in
+			release)
+				tag=${3:-} asset=${4:-}
+				[[ -n $tag && -n $asset ]] || die "--release takes owner/name, a tag or latest, and an asset name."
+				entries=$(jq -c --arg r "$name" --argjson i "$id" --arg t "$tag" --arg a "$asset" '. + [{ repo: $r, repoId: $i, release: $t, asset: $a }]' <<<"$entries")
+				shift 4
+				;;
+			archive)
+				tag=${3:-}
+				[[ -n $tag && $tag != latest ]] || die "--archive takes owner/name and a tag (not latest)."
+				entries=$(jq -c --arg r "$name" --argjson i "$id" --arg t "$tag" '. + [{ repo: $r, repoId: $i, archive: $t }]' <<<"$entries")
+				shift 3
+				;;
+			slugs)
+				[[ $name == "$ALL_PLUGINS" ]] || die "--slugs is only for $ALL_PLUGINS."
+				slugs=${3:-}
+				[[ $slugs =~ ^[a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*$ ]] || die "--slugs takes comma-separated plugin slugs."
+				entries=$(jq -c --arg r "$name" --argjson i "$id" --arg s "$slugs" '. + [{ repo: $r, repoId: $i, slugs: ($s | split(",")) }]' <<<"$entries")
+				shift 3
+				;;
+			esac
+			;;
+		*) die "unknown argument: $1 (see --help)" ;;
+		esac
+	done
+	[[ $(jq length <<<"$entries") -ge 1 ]] || die "name at least one dependency."
+	[[ $(jq length <<<"$entries") -le 20 ]] || die "at most 20 dependencies."
+
+	info=$(repo_info "$consumer")
+	consumer=$(jq -r .full_name <<<"$info")
+	local consumer_id visibility branch existing config pin sha comment ci
+	consumer_id=$(jq .id <<<"$info")
+	visibility=$(jq -r .visibility <<<"$info")
+	branch=$(jq -r .default_branch <<<"$info")
+	[[ $visibility != public ]] || die "$consumer is public. The broker doesn't serve public repos yet ($DOCS#public-consumers)."
+	jq -e '.permissions.push' <<<"$info" >/dev/null || die "you need write access to $consumer."
+
+	existing=$(file_at "$consumer" "$CONFIG" "$branch")
+	if [[ -n $existing ]]; then
+		jq -e 'type == "object"' <<<"$existing" >/dev/null 2>&1 || die "$consumer's $CONFIG isn't a JSON object. Fix it first."
+		jq -e 'has("privateDependencies") | not' <<<"$existing" >/dev/null || die "$consumer's $CONFIG already has privateDependencies. Edit it by hand."
+	else
+		existing='{}'
+	fi
+	check_protection "$consumer" "$branch"
+	check_dependencies "$entries"
+
+	config=$(jq --argjson e "$entries" '. + { privateDependencies: $e }' <<<"$existing")
+	pin=$(workflow_pin "$sha_arg")
+	sha=${pin%% *} comment=${pin#* }
+	ci=$(guide "$consumer" "$branch" "$entries" "$sha" "$comment")
+
+	if [[ -n $dry_run ]]; then
+		echo
+		echo "Would open a draft PR on $consumer from $BRANCH that sets $CONFIG to:"
+		echo
+		echo "$config"
+	else
+		local base_sha config_sha url body grants_md
+		# Drops the heading and puts each grant in backticks.
+		# shellcheck disable=SC2016
+		grants_md=$(print_grants "$consumer" "$consumer_id" "$visibility" "$entries" | sed -e '1,3d' -e 's/^  \({.*}\)$/  `\1`/')
+		gh api "repos/$consumer/git/ref/heads/$BRANCH" >/dev/null 2>&1 && die "$consumer already has a $BRANCH branch."
+		base_sha=$(gh api "repos/$consumer/git/ref/heads/$branch" -q .object.sha)
+		gh api "repos/$consumer/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$base_sha" >/dev/null
+		config_sha=$(api "repos/$consumer/contents/$CONFIG?ref=$branch" -q .sha || true)
+		gh api -X PUT "repos/$consumer/contents/$CONFIG" -f branch="$BRANCH" -f message="Ask the private dependencies broker for this repo's dependencies" \
+			-f content="$(printf '%s\n' "$config" | base64 | tr -d '\n')" ${config_sha:+-f sha="$config_sha"} >/dev/null
+		body=$(
+			cat <<EOF
+Gets this repo's private dependencies from the private dependencies broker instead of the \`ORG_DOWNLOADS\` token ($DOCS).
+
+\`$CONFIG\` lists the files this repo downloads. The broker reads it from \`$branch\`, so it takes effect once this merges. Nothing uses the files yet: add that to this PR or a follow-up, as below.
+
+Before CI can download them:
+
+1. Each dependency adds the grant below.
+2. The broker's GitHub App goes on this repo and each dependency. \`bin/private-dependencies-onboard request-app $consumer\`, run from \`$WORKFLOW_REPO\`, prints the request.
+
+## Grants
+
+$grants_md
+
+## Using the files in CI
+
+$ci
+EOF
+		)
+		url=$(gh pr create -R "$consumer" --draft --base "$branch" --head "$BRANCH" --title "Get private dependencies from the broker" --body "$body")
+		echo "Opened $url"
+	fi
+
+	print_grants "$consumer" "$consumer_id" "$visibility" "$entries"
+	echo
+	echo "Using the files in CI:"
+	echo
+	echo "$ci"
+	echo
+	echo "Next: bin/private-dependencies-onboard request-app $consumer"
+}
+
+# The consumer's config from its default branch, or from prepare's branch before that merges.
+consumer_config() {
+	local repo=$1 branch=$2 config
+	for ref in "$branch" "$BRANCH"; do
+		config=$(file_at "$repo" "$CONFIG" "$ref")
+		if jq -e '.privateDependencies | length > 0' <<<"$config" >/dev/null 2>&1; then
+			echo "$config"
+			return
+		fi
+	done
+	die "$repo has no privateDependencies on $branch or $BRANCH. Run prepare first."
+}
+
+guide_command() {
+	local repo=${1:-} sha_arg='' info branch config pin
+	[[ $repo =~ $REPO_RE ]] || die "guide takes the onboarded repo as owner/name."
+	if [[ ${2:-} == --workflow-sha ]]; then
+		[[ -n ${3:-} ]] || die "--workflow-sha takes a commit SHA."
+		sha_arg=$3
+	elif [[ -n ${2:-} ]]; then
+		die "unknown argument: $2 (see --help)"
+	fi
+	info=$(repo_info "$repo")
+	repo=$(jq -r .full_name <<<"$info")
+	branch=$(jq -r .default_branch <<<"$info")
+	config=$(consumer_config "$repo" "$branch")
+	pin=$(workflow_pin "$sha_arg")
+	guide "$repo" "$branch" "$(jq -c .privateDependencies <<<"$config")" "${pin%% *}" "${pin#* }"
+}
+
+# gh's login token can't add repos to an app installation, so this only asks.
+request_app() {
+	local consumer=${1:-} info config repos org slug installation_id requested=() settings=()
+	[[ $consumer =~ $REPO_RE ]] || die "request-app takes the onboarded repo as owner/name."
+	info=$(repo_info "$consumer")
+	consumer=$(jq -r .full_name <<<"$info")
+	config=$(consumer_config "$consumer" "$(jq -r .default_branch <<<"$info")")
+
+	# Every repo needs the app of its own org.
+	repos=$(jq -c --arg c "$consumer" --argjson cid "$(jq .id <<<"$info")" \
+		'[{ repo: $c, id: $cid }] + [.privateDependencies[] | { repo, id: .repoId }] | unique_by(.id) | .[] | . + { org: (.repo | split("/")[0]) }' <<<"$config")
+
+	for org in $(jq -r .org <<<"$repos" | sort -u); do
+		slug=$(app_slug "$org") || {
+			echo "warning: the broker doesn't serve the $org org, so it can't serve $(jq -r --arg o "$org" 'select(.org == $o) | .repo' <<<"$repos" | paste -sd, -)." >&2
+			continue
+		}
+		while IFS= read -r repo; do requested+=("$repo (\`$slug\`)"); done < <(jq -r --arg o "$org" 'select(.org == $o) | .repo' <<<"$repos")
+		# Only org owners and the app's managers can see the installation.
+		installation_id=$(api --paginate "orgs/$org/installations" -q ".installations[] | select(.app_slug == \"$slug\") | .id" || true)
+		[[ -z $installation_id ]] || settings+=("https://github.com/organizations/$org/settings/installations/$installation_id")
+	done
+	[[ ${#requested[@]} -gt 0 ]] || die "the broker serves none of these repos."
+
+	if [[ ${#settings[@]} -gt 0 ]]; then
+		echo "You can manage the app, so add any of these repos it isn't on yet yourself:"
+		printf '  %s\n' "${settings[@]}"
+		echo
+		echo "Otherwise, post this on the Systems Requests P2. It lists every repo: nothing here can tell which ones already have the app."
+	else
+		echo "Post this on the Systems Requests P2. It lists every repo: nothing here can tell which ones already have the app."
+	fi
+	echo
+	cat <<EOF
+Please add the private dependencies broker's GitHub App to these repositories. Keep its access on "Only select repositories", and don't change its permissions:
+
+$(printf -- '- %s\n' "${requested[@]}")
+
+$consumer is moving to the private dependencies broker ($DOCS). The app only reads contents, metadata and pull requests.
+
+cc Quality Ops, @nerrad
+EOF
+	echo
+	echo "Once the app is on every repo and the grants are in, use the files in CI: bin/private-dependencies-onboard guide $consumer"
+}
+
+command -v gh >/dev/null || die "needs the GitHub CLI (gh)."
+command -v jq >/dev/null || die "needs jq."
+
+case "${1:-}" in
+prepare) shift && prepare "$@" ;;
+request-app) shift && request_app "$@" ;;
+guide) shift && guide_command "$@" ;;
+ruleset) ruleset ;;
+-h | --help | help) usage ;;
+*) usage >&2 && exit 1 ;;
+esac
