@@ -1,24 +1,23 @@
 # Downloads the private dependencies the calling repo was granted, through the private dependencies broker on
-# WordPress.com, and hands them to the caller's later jobs as a one-day artifact. Docs: docs/private-dependencies.md.
+# WordPress.com, and hands them to the caller's later jobs in an Actions cache. Unlike an artifact, a cache has no
+# download in the UI or the API, so people who can only read the repo can't fetch the files. Docs:
+# docs/private-dependencies.md.
 #
 # The broker serves this file only when it's called pinned to a full commit SHA. This job holds `id-token: write`,
-# so it runs no code from the calling repo and no third-party code beyond the pinned upload action. Keep it that way.
+# so it runs no code from the calling repo and no third-party code beyond the pinned cache action. Keep it that way.
 name: Private dependencies
 
 on:
   workflow_call:
     inputs:
-      artifact-name:
-        description: Prefix of the artifact's name. The artifact is named `<prefix>-<run attempt>`.
+      cache-key-prefix:
+        description: Prefix of the cache key. The key is `<prefix>-<run ID>-<run attempt>`.
         type: string
         default: private-dependencies
     outputs:
-      artifact-name:
-        description: Name of the artifact that holds the files, `<artifact-name>-<run attempt>`.
-        value: ${{ jobs.download.outputs.artifact-name }}
-      artifact-id:
-        description: ID of that artifact, for deleting it once the run's tests are done.
-        value: ${{ jobs.download.outputs.artifact-id }}
+      cache-key:
+        description: Key of the cache that holds the files, for restoring them and for deleting the cache once the run's tests are done.
+        value: ${{ jobs.download.outputs.cache-key }}
 
 permissions: {}
 
@@ -30,8 +29,7 @@ jobs:
     permissions:
       id-token: write
     outputs:
-      artifact-name: ${{ inputs.artifact-name }}-${{ github.run_attempt }}
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      cache-key: ${{ inputs.cache-key-prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Download private dependencies
         shell: bash
@@ -96,7 +94,8 @@ jobs:
             [[ "$token" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || fail 'The runner gave an OIDC token that is not a JWT.'
           }
 
-          # In a public repo the artifact would be public, so the files must never pass through one.
+          # In a public repo anyone can list the cache keys, and fork pull requests can restore caches saved on their base
+          # branch. Public repos wait for their own design (docs: Public consumers).
           check_visibility() {
             local payload visibility
             payload="${token#*.}"
@@ -109,7 +108,7 @@ jobs:
             visibility="$(printf '%s' "$payload" | base64 -d | jq -r '.repository_visibility // ""')" || visibility=''
             case "$visibility" in
               private | internal) ;;
-              public) fail "This workflow is for private and internal repos: in a public repo its artifact would be public. See $DOCS#public-consumers" ;;
+              public) fail "This workflow is for private and internal repos only, for now. See $DOCS#public-consumers" ;;
               *) fail 'The OIDC token has no usable repository_visibility claim.' ;;
             esac
           }
@@ -148,7 +147,7 @@ jobs:
           done
 
           # Check the answer's shape before anything is printed or fetched. Each link becomes one line: kind, path in
-          # the artifact, URL, expected hash, expected size. Short-lived links (5 minutes) come before release assets
+          # the cache, URL, expected hash, expected size. Short-lived links (5 minutes) come before release assets
           # (about an hour). Patterns are anchored with \A and \z: jq's ^ and $ also match at line breaks.
           cat > "$work/links.jq" <<'JQ'
           def full($re): type == "string" and test("\\A(?:" + $re + ")\\z");
@@ -264,12 +263,9 @@ jobs:
           rm -f "$work/response.json" "$work/links.tsv"
           echo "Downloaded and verified $count files."
 
-      - name: Upload the files as a one-day artifact
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Restore with the same path and actions/cache version: a cache matches only then.
+      - name: Save the files to a cache for this run
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: ${{ inputs.artifact-name }}-${{ github.run_attempt }}
+          key: ${{ inputs.cache-key-prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/private-dependencies
-          retention-days: 1
-          if-no-files-found: error
-          include-hidden-files: true

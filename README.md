@@ -8,7 +8,7 @@ This repo is public so that any Automattic repo can call its workflows, whatever
 
 | Workflow | What it does | Docs |
 | -- | -- | -- |
-| [`private-dependencies.yml`](.github/workflows/private-dependencies.yml) | Downloads a repo's granted private dependencies through the private dependencies broker on WordPress.com, without a stored token, and hands them to later jobs as a one-day artifact. | [docs/private-dependencies.md](docs/private-dependencies.md) |
+| [`private-dependencies.yml`](.github/workflows/private-dependencies.yml) | Downloads a repo's granted private dependencies through the private dependencies broker on WordPress.com, without a stored token, and hands them to later jobs of the same run in an Actions cache. | [docs/private-dependencies.md](docs/private-dependencies.md) |
 
 Schemas for config files these workflows read are in [`schemas/`](schemas/).
 
