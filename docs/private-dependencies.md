@@ -185,6 +185,7 @@ The workflow serves public repos with the same jobs. What's different:
   - Set **Approval for running fork pull request workflows from contributors** to **Require approval for all external contributors**, in the repo's or the org's Settings > Actions > General. The broker refuses a public repo without it.
   - Before you approve a fork pull request's run, read its whole diff, not just `.github/`. The run's code can restore the cache whatever file it's in: a test, a Composer or npm script, or a hook can read the cache token from the runner, and wait hours for a trunk run's cache to appear.
   - Org members don't need approval. Grant a public consumer only dependencies that every org member can already read.
+  - GitHub asks for approval based on who opens the pull request, not who owns the fork. A pull request that an org member opens from an outsider's branch runs without approval, so opening one is approving its run: read the whole diff first.
   - Outside collaborators on the repo don't need approval either. Don't add any who can't read the dependencies.
 - **Workflows outsiders can trigger run on your branches without approval.** `pull_request_target` runs the target branch's workflow, and `issue_comment` and `workflow_run` run the default branch's, so they can restore those branches' caches. Make sure none of them, on any branch, runs code from a pull request or a comment.
 - **Grants need `"visibility": "public"`**, which each dependency's owners have to agree to ([Grants](#grants)).
