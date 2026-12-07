@@ -182,7 +182,7 @@ The workflow serves public repos with the same jobs. What's different:
 
 - **Anyone can read the run's logs and list its cache keys.** The workflow masks the links and never prints the files. Don't print or upload them in your own jobs either: a public repo's artifacts are public.
 - **Fork pull requests can restore caches saved on the branch they target.** A fork pull request's workflow runs in your repo, so it can restore the `private-dependencies-*` cache of a `push`, `schedule` or release run on trunk until cleanup deletes it. (A pull request run's cache is scoped to that pull request, and no fork can restore it.) So:
-  - Set **Approval for running fork pull request workflows from contributors** to **Require approval for all external contributors**, in the repo's or the org's Settings > Actions > General.
+  - Set **Approval for running fork pull request workflows from contributors** to **Require approval for all external contributors**, in the repo's or the org's Settings > Actions > General. The broker refuses a public repo without it.
   - Before you approve a fork pull request's run, read its whole diff, not just `.github/`. The run's code can restore the cache whatever file it's in: a test, a Composer or npm script, or a hook can read the cache token from the runner, and wait hours for a trunk run's cache to appear.
   - Org members don't need approval. Grant a public consumer only dependencies that every org member can already read.
   - Outside collaborators on the repo don't need approval either. Don't add any who can't read the dependencies.
@@ -243,6 +243,7 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | `dependency_org_not_accepted` | A dependency's org isn't served by the broker. The message lists the orgs that are. | Remove the entry, or ask the broker's owners about that org. |
 | `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask Quality Ops whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins` slugs, ask the broker's owners. If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
 | `grant_names_old_repo` | A grant has your repo ID under another name, usually after a rename or transfer. | Ask the dependency's owners to change `consumer` to the name in the message. |
+| `fork_approval_required` | Your repo is public, and some external contributors' fork pull request runs start without approval. | Set **Require approval for all external contributors** ([Public consumers](#public-consumers)). |
 | `grant_visibility_mismatch` | You're granted for another visibility than your repo has now. | Ask the dependency's owners to update the grant's `visibility`. |
 | `grant_not_covered` | You're granted something, but not what this entry asks for. The message lists what you're granted. | Ask for one of those, or ask the owners to extend the grant. |
 | `dependency_missing` | You're granted it, but the tag, release, asset or package doesn't exist. | Check the tag and asset name in your config. |
