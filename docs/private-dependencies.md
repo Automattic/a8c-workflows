@@ -141,10 +141,14 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin \
    - `CODEOWNERS` gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
 
    `bin/private-dependencies-onboard ruleset` prints a ruleset that nobody can bypass and that covers the first two. When the check fails, it prints the command a repo admin runs to add it, and a `CODEOWNERS` line to add through a PR.
-2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json` and a `private-dependencies-check.yml` workflow you run by hand. The workflow calls this one pinned to the latest release, or to `trunk` before the first one. Pass `--dry-run` to print the files without opening the PR.
-3. **Prints the grant each dependency needs,** and lists your workflows that still use `ORG_DOWNLOADS`.
+2. **Warns about dependencies the broker would refuse:** each one needs an org ruleset on its default branch that requires an approval, dismisses stale approvals and requires approval of the latest push.
+3. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. Pass `--dry-run` to print the file without opening the PR.
+4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the artifact, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to.
 
-Once the PR has merged and the grants are in, run `bin/private-dependencies-onboard install woocommerce/my-plugin`. It tries to add the broker's app to your repo and its dependencies. GitHub only allows that with a classic personal access token, not the token `gh auth login` gives you, so usually it prints a request to post on the Systems Requests P2 instead. For org owners it also prints the app's settings page, where they can add the repos themselves. Then run the check workflow, and move the `deps` and `cleanup` jobs into your test workflows (step 5 above).
+Then:
+
+- `bin/private-dependencies-onboard request-app woocommerce/my-plugin` prints the request to post on the Systems Requests P2 for the broker's app on your repo and its dependencies. It lists every repo, because it can't tell which ones have the app already. Org owners also get the app's settings page, to add the repos themselves.
+- `bin/private-dependencies-onboard guide woocommerce/my-plugin` prints the CI steps again, from your repo's config.
 
 Using an agent? Point it at this page and have it run the script. A check that fails is a reason to stop and ask, not to edit around it.
 
