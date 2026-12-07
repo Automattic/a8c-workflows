@@ -17,6 +17,7 @@ usage() {
 Usage:
   bin/private-dependencies-onboard prepare <owner/repo> [--dry-run] [--workflow-sha <sha>] <dependency>...
   bin/private-dependencies-onboard install <owner/repo>
+  bin/private-dependencies-onboard ruleset
 
 <dependency> is one of:
   --release <owner/repo> <tag|latest> <asset>   a release asset
@@ -28,6 +29,7 @@ prepare  Checks the repo's default branch protection, opens a draft PR that adds
          dependency needs. --dry-run prints the files without opening the PR.
 install  Once that PR has merged, adds the broker's GitHub App to the repo and its
          dependencies if you can, or prints a Systems request if you can't.
+ruleset  Prints a default branch ruleset that passes prepare's protection check.
 EOF
 }
 
@@ -83,23 +85,25 @@ owned() {
 }
 
 check_protection() {
-	local repo=$1 branch=$2 problems=() rules ids id ruleset codeowners path
-	rules=$(gh api "repos/$repo/rules/branches/$branch" -q '[.[] | select(.type == "pull_request")]')
-	[[ $(jq length <<<"$rules") -gt 0 ]] || die "$repo's $branch has no ruleset that requires pull requests. Ask an org owner to add one ($DOCS#onboarding-with-the-script), then run this again."
-	jq -e 'any(.[]; .parameters.required_approving_review_count >= 1)' <<<"$rules" >/dev/null || problems+=("no approval required")
-	jq -e 'any(.[]; .parameters.dismiss_stale_reviews_on_push)' <<<"$rules" >/dev/null || problems+=("stale approvals aren't dismissed")
-	jq -e 'any(.[]; .parameters.require_last_push_approval)' <<<"$rules" >/dev/null || problems+=("approval of the latest push isn't required")
-	jq -e 'any(.[]; .parameters.require_code_owner_review)' <<<"$rules" >/dev/null || problems+=("code owner review isn't required")
-
-	ids=$(jq -r '[.[].ruleset_id] | unique[]' <<<"$rules")
+	local repo=$1 branch=$2 problems=() ids id ruleset ok='' codeowners path
+	# One ruleset has to require all of this, so bypassing another doesn't skip any of it.
+	ids=$(gh api "repos/$repo/rules/branches/$branch" -q '[.[] | select(.type == "pull_request" and (.parameters
+		| .required_approving_review_count >= 1 and .dismiss_stale_reviews_on_push
+		and .require_last_push_approval and .require_code_owner_review)) | .ruleset_id] | unique[]')
 	for id in $ids; do
 		ruleset=$(gh api "repos/$repo/rulesets/$id")
 		if ! jq -e 'has("bypass_actors")' <<<"$ruleset" >/dev/null; then
 			echo "warning: can't see who can bypass ruleset $id. Check it allows only org and repo admins, for pull requests only." >&2
-		elif ! jq -e 'all(.bypass_actors[]; (.actor_type == "OrganizationAdmin" or (.actor_type == "RepositoryRole" and .actor_id == 5)) and .bypass_mode == "pull_request")' <<<"$ruleset" >/dev/null; then
-			problems+=("ruleset $id lets someone other than org and repo admins bypass it, or bypass it outside pull requests")
+			ok=1
+		elif jq -e 'all(.bypass_actors[]; (.actor_type == "OrganizationAdmin" or (.actor_type == "RepositoryRole" and .actor_id == 5)) and .bypass_mode == "pull_request")' <<<"$ruleset" >/dev/null; then
+			ok=1
 		fi
 	done
+	if [[ -z $ids ]]; then
+		problems+=("no ruleset requires pull requests with an approval, stale approvals dismissed, approval of the latest push and code owner review")
+	elif [[ -z $ok ]]; then
+		problems+=("rulesets $(paste -sd, - <<<"$ids") require that, but let someone other than org and repo admins bypass them, or bypass them outside pull requests")
+	fi
 
 	for path in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
 		codeowners=$(file_at "$repo" "$path" "$branch")
@@ -114,10 +118,45 @@ check_protection() {
 	fi
 
 	if [[ ${#problems[@]} -gt 0 ]]; then
-		printf '%s\n' "$repo's $branch isn't protected enough for the broker:" "${problems[@]/#/  - }" >&2
+		printf '%s\n' "$repo's $branch isn't protected enough for the broker:" "${problems[@]/#/  - }" "" >&2
+		if printf '%s\n' "${problems[@]}" | grep -qv CODEOWNERS; then
+			printf '%s\n' "Ask a repo admin to add a ruleset that requires all of this. Your other rulesets still apply:" \
+				"  bin/private-dependencies-onboard ruleset | gh api -X POST repos/$repo/rulesets --input -" "" >&2
+		fi
+		if printf '%s\n' "${problems[@]}" | grep -q CODEOWNERS; then
+			printf '%s\n' "Give $CONFIG and $CHECK_WORKFLOW an owner in CODEOWNERS, through a PR. For example:" \
+				"  /.github/ @$(cut -d/ -f1 <<<"$repo")/<your-team>" "" >&2
+		fi
 		die "fix these first ($DOCS#onboarding-with-the-script)."
 	fi
 	echo "Branch protection on $repo's $branch: OK."
+}
+
+# A default branch ruleset that passes check_protection. Nobody can bypass it.
+ruleset() {
+	cat <<'EOF'
+{
+  "name": "Default branch: reviewed PRs only",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": true,
+        "require_last_push_approval": true,
+        "required_review_thread_resolution": false
+      }
+    }
+  ]
+}
+EOF
 }
 
 # Prints "<sha> <comment>" for the download workflow: the latest release, or trunk's head before the first one.
@@ -303,7 +342,10 @@ prepare() {
 		echo "--- $CHECK_WORKFLOW"
 		echo "$workflow"
 	else
-		local base_sha config_sha url body used=''
+		local base_sha config_sha url body grants_md used=''
+		# Drops the heading and puts each grant in backticks.
+		# shellcheck disable=SC2016
+		grants_md=$(print_grants "$consumer" "$consumer_id" "$visibility" "$entries" | sed -e '1,3d' -e 's/^  \({.*}\)$/  `\1`/')
 		[[ -z $org_downloads ]] || while IFS= read -r path; do used+="${used:+, }\`$path\`"; done <<<"$org_downloads"
 		gh api "repos/$consumer/git/ref/heads/$BRANCH" >/dev/null 2>&1 && die "$consumer already has a $BRANCH branch."
 		base_sha=$(gh api "repos/$consumer/git/ref/heads/$branch" -q .object.sha)
@@ -328,7 +370,7 @@ After merging:
 
 Grants:
 
-$(print_grants "$consumer" "$consumer_id" "$visibility" "$entries" | sed '1,2d')
+$grants_md
 EOF
 		)
 		url=$(gh pr create -R "$consumer" --draft --base "$branch" --head "$BRANCH" --title "Get private dependencies from the broker" --body "$body")
@@ -346,7 +388,7 @@ EOF
 }
 
 install() {
-	local consumer=${1:-} info config repos org slug installation_id line repo id failed=()
+	local consumer=${1:-} info config repos org slug installation_id line repo id failed=() settings=()
 	[[ $consumer =~ $REPO_RE ]] || die "install takes the onboarded repo as owner/name."
 	info=$(repo_info "$consumer")
 	consumer=$(jq -r .full_name <<<"$info")
@@ -372,13 +414,21 @@ install() {
 				echo "Added $slug to $repo."
 			else
 				failed+=("$repo (\`$slug\`)")
+				[[ -z $installation_id ]] || settings+=("https://github.com/organizations/$org/settings/installations/$installation_id")
 			fi
 		done < <(jq -c --arg o "$org" 'select(.org == $o)' <<<"$repos")
 	done
 
 	if [[ ${#failed[@]} -gt 0 ]]; then
 		echo
-		echo "You can't add the app to every repo. Post this on the Systems Requests P2:"
+		if [[ ${#settings[@]} -gt 0 ]]; then
+			# The API takes only classic personal access tokens here, not gh's login token.
+			echo "The API wouldn't add the app. As an org owner, add the repos below on:"
+			printf '  %s\n' "${settings[@]}" | sort -u
+			echo "Or post this on the Systems Requests P2:"
+		else
+			echo "You can't add the app to every repo. Post this on the Systems Requests P2:"
+		fi
 		echo
 		cat <<EOF
 Please add the private dependencies broker's GitHub App to these repositories. Keep its access on "Only select repositories", and don't change its permissions:
@@ -400,6 +450,7 @@ command -v jq >/dev/null || die "needs jq."
 case "${1:-}" in
 prepare) shift && prepare "$@" ;;
 install) shift && install "$@" ;;
+ruleset) ruleset ;;
 -h | --help | help) usage ;;
 *) usage >&2 && exit 1 ;;
 esac
