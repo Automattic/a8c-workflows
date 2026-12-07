@@ -180,7 +180,7 @@ Using an agent? Point it at this page and have it run the script. A check that f
 
 The workflow serves public repos with the same jobs. What's different:
 
-- **Anyone can read the run's logs and list its cache keys.** The workflow masks the links and never prints the files. Don't print or upload them in your own jobs either: a public repo's artifacts are public. That includes E2E traces, reports and debug logs, which can hold the plugins' scripts, styles and paths.
+- **Anyone can read the run's logs and list its cache keys.** The workflow masks the links and never prints the files. Don't print or upload them in your own jobs either: a public repo's artifacts are public.
 - **Fork pull requests can restore caches saved on the branch they target.** A fork pull request's workflow runs in your repo, so it can restore the `private-dependencies-*` cache of a `push`, `schedule` or release run on trunk until cleanup deletes it. (A pull request run's cache is scoped to that pull request, and no fork can restore it.) So:
   - Set **Approval for running fork pull request workflows from contributors** to **Require approval for all external contributors**, in the repo's or the org's Settings > Actions > General.
   - Before you approve a fork pull request's run, read its whole diff, not just `.github/`. The run's code can restore the cache whatever file it's in: a test, a Composer or npm script, or a hook can read the cache token from the runner, and wait hours for a trunk run's cache to appear.
