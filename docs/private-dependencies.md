@@ -24,7 +24,7 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 
 ## Private consumers: onboarding
 
-For private and internal repos. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
+For any repo; a public one also needs what [Public consumers](#public-consumers) lists. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
 2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, only its grant editors can add one ([All-plugins grants](#all-plugins-grants)).
@@ -96,8 +96,9 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
          # ... your tests
 
      # Keep as is, with every job that uses the files in `needs`.
-     # Deletes this run's private dependencies cache once the tests are done, whatever happened to them.
-     # Without it the cache stays until GitHub evicts it, a week after its last use.
+     # Deletes this run's private dependencies cache once the tests are done, whatever happened to them,
+     # and any that earlier runs left behind. Without it a cache stays until GitHub evicts it, a week after
+     # its last use. The job fails when this run's cache can't be deleted, so a leftover shows in the run.
      cleanup:
        needs: [deps, test]
        if: always() && needs.deps.outputs.cache-key != ''
@@ -110,8 +111,13 @@ For private and internal repos. Nothing installs itself: each step is a reviewed
              GH_TOKEN: ${{ github.token }}
              KEY: ${{ needs.deps.outputs.cache-key }}
            run: |
-             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" ||
-               echo "::warning::Couldn't delete the cache $KEY. Delete it under Actions > Caches."
+             # Older than 6 hours: longer than any run needs its cache.
+             gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json key,createdAt \
+               --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
+               while read -r old; do
+                 gh cache delete "$old" --repo "$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache $old."
+               done
+             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
    ```
 
    - Grant `id-token: write` on the calling job only, never workflow-wide, and never to a job that runs your code.
@@ -141,6 +147,7 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin \
    - `CODEOWNERS` gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
 
    `bin/private-dependencies-onboard ruleset` prints a ruleset that nobody can bypass and that covers the first two. When the check fails, it prints the command a repo admin runs to add it, and a `CODEOWNERS` line to add through a PR.
+   For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
 2. **Warns about dependencies the broker would refuse:** each one needs an org ruleset on its default branch that requires an approval, dismisses stale approvals and requires approval of the latest push.
 3. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. Pass `--dry-run` to print the file without opening the PR.
 4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the cache, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to.
@@ -171,11 +178,19 @@ Using an agent? Point it at this page and have it run the script. A check that f
 
 ## Public consumers
 
-**Not available yet.** This workflow refuses to run in a public repo. Anyone can list a public repo's cache keys, and fork pull requests, which public repos run, can restore caches saved on their base branch.
+The workflow serves public repos with the same jobs. What's different:
 
-In a public repo the download has to happen inside the test job, before any of the repo's code runs, so the files never pass through an artifact or a cache. That download will live in the org's shared test workflows (for woocommerce, `woocommerce/.github`), which the broker will accept for public consumers. Until those are built and listed here, public repos can't use the broker.
+- **Anyone can read the run's logs and list its cache keys.** The workflow masks the links and never prints the files. Don't print or upload them in your own jobs either: a public repo's artifacts are public.
+- **Fork pull requests can restore caches saved on the branch they target.** A fork pull request's workflow runs in your repo, so it can restore the `private-dependencies-*` cache of a `push`, `schedule` or release run on trunk until cleanup deletes it. (A pull request run's cache is scoped to that pull request, and no fork can restore it.) So:
+  - Set **Approval for running fork pull request workflows from contributors** to **Require approval for all external contributors**, in the repo's or the org's Settings > Actions > General. The broker refuses a public repo without it.
+  - Before you approve a fork pull request's run, read its whole diff, not just `.github/`. The run's code can restore the cache whatever file it's in: a test, a Composer or npm script, or a hook can read the cache token from the runner, and wait hours for a trunk run's cache to appear.
+  - Org members don't need approval. Grant a public consumer only dependencies that every org member can already read.
+  - GitHub asks for approval based on who opens the pull request, not who owns the fork. A pull request that an org member opens from an outsider's branch runs without approval, so opening one is approving its run: read the whole diff first.
+  - Outside collaborators on the repo don't need approval either. Don't add any who can't read the dependencies.
+- **Workflows outsiders can trigger run on your branches without approval.** `pull_request_target` runs the target branch's workflow, and `issue_comment` and `workflow_run` run the default branch's, so they can restore those branches' caches. Make sure none of them, on any branch, runs code from a pull request or a comment.
+- **Grants need `"visibility": "public"`**, which each dependency's owners have to agree to ([Grants](#grants)).
 
-Know what that will mean: code in the test job (yours, and any Composer, npm or action code it runs) can read the files, and can ask GitHub for OIDC tokens while it runs. A public consumer's grants also need `"visibility": "public"`, which each dependency's owners have to agree to.
+[The onboarding script](#onboarding-with-the-script) checks the approval setting, and warns about outside collaborators and about default-branch workflows that outsiders can trigger.
 
 ## Grants
 
@@ -238,6 +253,7 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | `dependency_org_not_accepted` | A dependency's org isn't served by the broker. The message lists the orgs that are. | Remove the entry, or ask the broker's owners about that org. |
 | `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask Quality Ops whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins`, ask its grant editors ([All-plugins grants](#all-plugins-grants)). If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
 | `grant_names_old_repo` | A grant has your repo ID under another name, usually after a rename or transfer. | Ask the dependency's owners to change `consumer` to the name in the message. |
+| `fork_approval_required` | Your repo is public, and some external contributors' fork pull request runs start without approval. | Set **Require approval for all external contributors** ([Public consumers](#public-consumers)). |
 | `grant_visibility_mismatch` | You're granted for another visibility than your repo has now. | Ask the dependency's owners to update the grant's `visibility`. |
 | `grant_not_covered` | You're granted something, but not what this entry asks for. The message lists what you're granted. | Ask for one of those, or ask the owners to extend the grant. |
 | `dependency_missing` | You're granted it, but the tag, release, asset or package doesn't exist. | Check the tag and asset name in your config. |
@@ -248,7 +264,6 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | Message | What to do |
 | -- | -- |
 | No OIDC token is available | Give the calling job `permissions: id-token: write`. |
-| This workflow is for private and internal repos | See [Public consumers](#public-consumers). |
 | The broker's answer has an unexpected shape: … release asset with no sha256 digest | The asset was uploaded before GitHub computed digests, and the workflow refuses an unverifiable file. Ask the dependency's owners to upload it again. |
 | The broker's answer has an unexpected shape: … (anything else) | Rerun. If it persists, tell this workflow's owners, with the request ID printed above the error. |
 | Downloading … failed | Re-run all jobs: links expire after a few minutes. If it keeps failing on a large config, split it. |

@@ -94,25 +94,6 @@ jobs:
             [[ "$token" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || fail 'The runner gave an OIDC token that is not a JWT.'
           }
 
-          # In a public repo anyone can list the cache keys, and fork pull requests can restore caches saved on their base
-          # branch. Public repos wait for their own design (docs: Public consumers).
-          check_visibility() {
-            local payload visibility
-            payload="${token#*.}"
-            payload="${payload%%.*}"
-            payload="$(printf '%s' "$payload" | tr '_-' '/+')"
-            case $(( ${#payload} % 4 )) in
-              2) payload+='==' ;;
-              3) payload+='=' ;;
-            esac
-            visibility="$(printf '%s' "$payload" | base64 -d | jq -r '.repository_visibility // ""')" || visibility=''
-            case "$visibility" in
-              private | internal) ;;
-              public) fail "This workflow is for private and internal repos only, for now. See $DOCS#public-consumers" ;;
-              *) fail 'The OIDC token has no usable repository_visibility claim.' ;;
-            esac
-          }
-
           # Sets $status and writes the answer to $work/response.json.
           request_links() {
             status="$({ conf url "$BROKER_URL"; conf header "Authorization: Bearer $token"; } \
@@ -135,7 +116,6 @@ jobs:
           while :; do
             attempt=$((attempt + 1))
             oidc_token
-            (( attempt > 1 )) || check_visibility
             request_links
             [[ "$status" != 200 ]] || break
             if [[ "$status" == 000 || "$status" == 5?? ]] && (( attempt < 3 )); then
