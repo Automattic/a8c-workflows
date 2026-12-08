@@ -165,8 +165,8 @@ Using an agent? Point it at this page and have it run the script. A check that f
 
 | | Name | Default | |
 | -- | -- | -- | -- |
-| Input | `cache-key-prefix` | `private-dependencies` | Prefix of the cache key. Don't save your own caches as `<prefix>-<number>-<number>`. |
-| Output | `cache-key` | | The cache key: `<prefix>-<run ID>-<run attempt>`. Caches can't be overwritten, so each run and attempt gets its own. |
+| Input | `cache-key-prefix` | `private-dependencies` | Prefix of the cache key: 1 to 64 letters, digits, `.`, `_` and `-`. Don't save your own caches as `<prefix>-<number>-<number>`. |
+| Output | `cache-key` | | The cache key: `<prefix>-<run ID>-<run attempt>`. Caches can't be overwritten, so each run and attempt gets its own. Empty when the job failed before saving the cache, such as when the broker refused the request, so `cleanup` skips. |
 
 ### What's in the cache
 

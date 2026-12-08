@@ -16,7 +16,7 @@ on:
         default: private-dependencies
     outputs:
       cache-key:
-        description: Key of the cache that holds the files, for restoring them and for deleting the cache once the run's tests are done.
+        description: Key of the cache that holds the files, for restoring them and for deleting the cache once the run's tests are done. Empty when the job failed before saving the cache, such as when the broker refused the request.
         value: ${{ jobs.download.outputs.cache-key }}
 
 permissions: {}
@@ -29,7 +29,7 @@ jobs:
     permissions:
       id-token: write
     outputs:
-      cache-key: ${{ inputs.cache-key-prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+      cache-key: ${{ steps.saved.outputs.cache-key }}
     steps:
       - name: Download private dependencies
         shell: bash
@@ -38,6 +38,7 @@ jobs:
           AUDIENCE: https://public-api.wordpress.com/wpcom/v2/github-actions/private-dependencies
           DOCS: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md
           OUT: ${{ runner.temp }}/private-dependencies
+          PREFIX: ${{ inputs.cache-key-prefix }}
         run: |
           # Never `set -x` here, and never print a token or a link.
           set -euo pipefail
@@ -57,6 +58,9 @@ jobs:
             printf '::error title=Private dependencies::%s\n' "$(cmd_data "$1")"
             exit 1
           }
+
+          # The prefix ends up in the job's output file, so a line break in it could forge outputs.
+          [[ $PREFIX =~ ^[A-Za-z0-9._-]{1,64}$ ]] || fail "cache-key-prefix takes 1 to 64 letters, digits, dots, underscores and hyphens."
 
           # One line of a curl config. Options go to curl on stdin (`--config -`), so tokens and links never
           # reach the process list. Every value is checked before it gets here; this is the last guard.
@@ -249,3 +253,13 @@ jobs:
         with:
           key: ${{ inputs.cache-key-prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/private-dependencies
+
+      # Runs only if every step before it succeeded, so a job that failed before saving hands over no key
+      # and the caller's cleanup skips it. The cache action only warns when a save fails, so a key here
+      # doesn't prove the cache exists.
+      - name: Hand over the cache key
+        id: saved
+        shell: bash
+        env:
+          KEY: ${{ inputs.cache-key-prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: echo "cache-key=$KEY" >> "$GITHUB_OUTPUT"
