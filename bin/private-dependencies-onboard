@@ -178,10 +178,10 @@ workflow_pin() {
 }
 
 # The broker refuses a dependency whose default branch no org ruleset protects (an approval, stale
-# approvals dismissed, approval of the latest push). all-plugins grants live in the broker instead.
+# approvals dismissed, approval of the latest push). all-plugins also needs an org push rule on its grants file.
 check_dependencies() {
 	local dep branch rules
-	for dep in $(jq -r --arg all "$ALL_PLUGINS" '[.[].repo | select(. != $all)] | unique[]' <<<"$1"); do
+	for dep in $(jq -r '[.[].repo] | unique[]' <<<"$1"); do
 		if ! branch=$(api "repos/$dep" -q .default_branch) || ! rules=$(api "repos/$dep/rules/branches/$branch"); then
 			echo "warning: can't read $dep's rulesets. The broker refuses its files unless an org ruleset requires reviewed PRs on its default branch." >&2
 			continue
@@ -189,6 +189,9 @@ check_dependencies() {
 		jq -e 'any(.[]; .type == "pull_request" and .ruleset_source_type == "Organization" and (.parameters
 			| .required_approving_review_count >= 1 and .dismiss_stale_reviews_on_push and .require_last_push_approval))' <<<"$rules" >/dev/null ||
 			echo "warning: no org ruleset on $dep's $branch requires an approval, dismisses stale approvals and requires approval of the latest push. The broker refuses its files until an org owner adds one." >&2
+		[[ $dep != "$ALL_PLUGINS" ]] || jq -e 'any(.[]; .type == "file_path_restriction" and .ruleset_source_type == "Organization"
+			and (.parameters.restricted_file_paths | index(".github/a8c-apps.json")))' <<<"$rules" >/dev/null ||
+			echo "warning: no org push rule restricts $dep's .github/a8c-apps.json. The broker refuses its files until an org owner adds one." >&2
 	done
 }
 
@@ -297,17 +300,16 @@ EOF
 	echo "More: $DOCS#private-consumers-onboarding"
 }
 
-# The grants each dependency's owners add, as JSON lines: {repo, grant} or {repo, slugs}.
+# The grants each dependency's owners add, as JSON lines: {repo, grant}.
 grants() {
-	jq -c --arg consumer "$1" --argjson id "$2" --arg vis "$3" --arg all "$ALL_PLUGINS" '
+	jq -c --arg consumer "$1" --argjson id "$2" --arg vis "$3" '
 		group_by(.repo)[] | .[0].repo as $repo
-		| if $repo == $all then { repo: $repo, slugs: ([.[].slugs[]] | unique) }
-		else
-			({ consumer: $consumer, consumerId: $id } + (if $vis == "private" then {} else { visibility: $vis } end)) as $base
-			| ([.[] | select(has("asset")) | .asset] | unique) as $assets
-			| (if $assets != [] then { repo: $repo, grant: ($base + { release: { assets: $assets } }) } else empty end),
-			  (if any(.[]; has("archive")) then { repo: $repo, grant: ($base + { archive: true }) } else empty end)
-		end
+		| ({ consumer: $consumer, consumerId: $id } + (if $vis == "private" then {} else { visibility: $vis } end)) as $base
+		| ([.[] | select(has("asset")) | .asset] | unique) as $assets
+		| ([.[] | select(has("slugs")) | .slugs[]] | unique) as $slugs
+		| (if $assets != [] then { repo: $repo, grant: ($base + { release: { assets: $assets } }) } else empty end),
+		  (if any(.[]; has("archive")) then { repo: $repo, grant: ($base + { archive: true }) } else empty end),
+		  (if $slugs != [] then { repo: $repo, grant: ($base + { slugs: $slugs }) } else empty end)
 	' <<<"$4"
 }
 
@@ -316,11 +318,8 @@ print_grants() {
 	echo
 	echo "Grants each dependency needs ($DOCS#grants):"
 	while IFS= read -r line; do
-		if jq -e 'has("slugs")' <<<"$line" >/dev/null; then
-			jq -r '"\n\(.repo): its grants live in the broker. Ask Quality Ops to grant \(.slugs | join(", "))."' <<<"$line"
-		else
-			jq -r '"\n\(.repo): add to privateDependencyGrants in its .github/a8c-apps.json:\n  \(.grant | tojson)"' <<<"$line"
-		fi
+		jq -r --arg all "$ALL_PLUGINS" '"\n\(.repo): add to privateDependencyGrants in its .github/a8c-apps.json"
+			+ (if .repo == $all then " (only the all-plugins-repo-grants team can)" else "" end) + ":\n  \(.grant | tojson)"' <<<"$line"
 	done < <(grants "$@")
 }
 
