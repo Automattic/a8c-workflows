@@ -214,6 +214,7 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 
 - **Only the `all-plugins-repo-grants` team can change the file.** The Marketplace build server pushes packages straight to `master` and bypasses its review rule, so an org push rule keeps everyone else, the build server included, from pushing any change to the grants file. Ask that team for a grant. Their PR still needs an approval from someone else.
 - **The broker checks for that push rule,** and for `master` as the default branch, on every request. Without them it serves nothing from all-plugins.
+- **The push rule stops new commits to the file, not merges of existing ones.** A grants commit the team pushed but nobody approved, such as an open or abandoned grants PR's branch, can still be merged by any writer with someone's approval. Approve a PR that changes `.github/a8c-apps.json` only if the team asked for it, and delete grants branches that won't merge.
 
 ## Looking up a repo ID
 
