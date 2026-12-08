@@ -8,6 +8,7 @@
 - [Grants](#grants): for owners of a dependency
 - [Looking up a repo ID](#looking-up-a-repo-id)
 - [Errors](#errors)
+- [Reporting a problem](#reporting-a-problem)
 - [Updating](#updating)
 
 ## How it works
@@ -26,11 +27,23 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 
 For any repo; a public one also needs what [Public consumers](#public-consumers) lists. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
 
-**WooCommerce plugins** use `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`, which has the jobs in step 5 built in, as [that repo's README](https://github.com/woocommerce/.github#caller-contracts) describes. A plugin on its `plugin-pr-ci.yml` switches to it. One that isn't on the shared workflows yet moves onto it if it can, and adds the jobs itself only if it can't. Steps 1 to 4 still apply.
+**What moves:** test CI, meaning runs for `push`, `pull_request`, `schedule` and `workflow_dispatch`. Release and deploy workflows stay as they are, and so does the `ORG_DOWNLOADS` secret they use.
+
+**In this order:**
+
+1. A PR that adds `.github/a8c-apps.json` (step 4). It changes nothing on its own, so it can merge first.
+2. Changes other people make: the app (step 3), the grants (step 2), and the protection each dependency needs ([Grants](#grants)). The script lists them, with who makes each.
+3. A separate PR that switches CI (step 5). Its download job fails until 1 and 2 are done. One PR that does both can't pass: the broker reads the config only from the default branch.
+
+**WooCommerce plugins** use `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`, which has the jobs in step 5 built in, as [that repo's README](https://github.com/woocommerce/.github#caller-contracts) describes. A plugin on its `plugin-pr-ci.yml` switches to it. Steps 1 to 4 still apply. A plugin that isn't on the shared workflows yet moves onto them only when all of this holds; otherwise it adds the jobs itself:
+
+- its PR checks are PHPUnit, E2E, linting and similar tests the shared workflows run, configured through `config.woo` rather than custom steps;
+- whatever its E2E setup does beyond installing plugins fits the shared workflow's hooks (`bin/hooks`);
+- someone can change the branch rulesets' required checks, which get new names.
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
 2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, only its grant editors can add one ([All-plugins grants](#all-plugins-grants)).
-3. **Ask for the broker's GitHub App on your repo and each dependency.** File a request on the Systems Requests P2, or ask Quality Ops. The app is only ever installed on selected repositories. It reads files and metadata; it never writes.
+3. **Ask for the broker's GitHub App on your repo and each dependency.** An org owner adds it. Post on the Systems Requests P2 and cc Quality Ops; for the woocommerce org, also cc `@nerrad`. The script prints the request. The app is only ever installed on selected repositories. It reads contents, metadata and pull requests, and on public repos their Actions settings; it never writes.
 4. **Add `.github/a8c-apps.json` to your repo** and merge it. The broker reads it from the head of the default branch, so a change takes effect only once it merges. Keep any other top-level keys the file already has.
 
    ```json
@@ -122,6 +135,8 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
              gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
    ```
 
+   - If the jobs that use the files have an `if:`, give `deps` the same one, so runs that use no files don't call the broker.
+   - Runs for other events, such as `pull_request_review` or `merge_group`, are refused: keep the jobs that need the files off them.
    - Grant `id-token: write` on the calling job only, never workflow-wide, and never to a job that runs your code.
    - Don't pass `secrets: inherit`. The workflow needs no secrets.
    - Keep the files outside the workspace, under `${{ runner.temp }}`, and never upload them as an artifact or save them to another cache. Anyone who can read the repo can download an artifact.
@@ -129,6 +144,16 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
    - Keep fork pull request workflows off for private repos (the org's Actions setting). With them on, anyone who can read the repo could fork it, and their pull request's workflow could restore caches saved on its base branch.
    - To rerun, use **Re-run all jobs**. After cleanup, **Re-run failed jobs** finds no cache, and the links have expired anyway.
    - Before you make a private repo public, delete its `private-dependencies-*` caches under Actions > Caches.
+
+   **wp-env** mounts plugins from paths in its config, and takes absolute paths but not local ZIP files. Unzip each plugin under `$RUNNER_TEMP` and point an untracked `.wp-env.override.json` at it, so the files stay out of the workspace:
+
+   ```yaml
+   - run: |
+       unzip -q "$RUNNER_TEMP/private-dependencies/woocommerce/woocommerce-subscriptions/releases/latest/woocommerce-subscriptions.zip" -d "$RUNNER_TEMP/plugins"
+       jq -n --arg p "$RUNNER_TEMP/plugins/woocommerce-subscriptions" '{ plugins: [".", $p] }' > .wp-env.override.json
+   ```
+
+   `plugins` in the override replaces the list in `.wp-env.json`, so list every plugin there. If a plugin has to sit in the workspace instead, use a gitignored folder, and check that no cache or artifact upload in the workflow includes it.
 
 ### Onboarding with the script
 
@@ -141,25 +166,25 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin \
   --slugs woocommerce/all-plugins woocommerce-memberships
 ```
 
-`prepare` looks up each repo ID, then:
+Run it with `--dry-run` first. `prepare` looks up each repo ID, then:
 
-1. **Checks your default branch's protection,** and stops if any of these is missing:
-   - one ruleset that requires pull requests, with at least one approval, stale approvals dismissed, approval of the latest push and code owner review;
-   - nobody but org and repo admins can bypass that ruleset, and only through pull requests;
-   - `CODEOWNERS` gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
+1. **Checks your default branch's protection,** and stops if any of these is missing. A repo or org ruleset counts; classic branch protection doesn't.
+   - One ruleset that requires pull requests. In the woocommerce org: with code owner review and stale approvals dismissed. Elsewhere: with at least one approval, stale approvals dismissed, approval of the latest push and code owner review. The message lists what the closest ruleset lacks.
+   - Nobody but org and repo admins can bypass that ruleset, and only through pull requests.
+   - In the woocommerce org, `CODEOWNERS` ends with lines that give `.github/a8c-apps.json`, the `CODEOWNERS` file itself and `.github/workflows/` only to woocommerce teams, as [Grants](#grants) describes for dependencies. Elsewhere, it gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
 
-   `bin/private-dependencies-onboard ruleset` prints a ruleset that nobody can bypass and that covers the first two. When the check fails, it prints the command a repo admin runs to add it, and a `CODEOWNERS` line to add through a PR.
+   `bin/private-dependencies-onboard ruleset <owner>` prints a ruleset for a repo of that org that covers the first two, and nobody can bypass; add `--admin-bypass` to let org and repo admins bypass it through pull requests. When the check fails, the script prints the command a repo admin runs to add it, and the `CODEOWNERS` lines to add through a PR.
    For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
-2. **Warns about dependencies the broker would refuse:** each one needs an org ruleset on its default branch that requires an approval, dismisses stale approvals and requires approval of the latest push.
-3. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. Pass `--dry-run` to print the file without opening the PR.
-4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the cache, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to. For a `woocommerce` repo it points you to `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`: instead of the jobs when your CI calls its `plugin-pr-ci.yml`, and ahead of them when it doesn't.
+2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. `--dry-run` prints the file instead. The branch is always `add/private-dependencies`: if an earlier run left one, the script stops and says how to recover.
+3. **Prints what others have to do before CI can download,** in the PR too, each with who does it: merging this PR, the app request to post, each dependency's grant, and each dependency the broker would refuse for its protection.
+4. **Prints how to use the files in CI,** in the PR too: the `deps` and `cleanup` jobs pinned to the latest release, the path of each file in the cache, every line in your repo that uses `ORG_DOWNLOADS`, the reusable workflows a job passes it to, and workflows that also run on events the broker refuses. For a `woocommerce` repo it points you to `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`: instead of the jobs when your CI calls its `plugin-pr-ci.yml`, and ahead of them when it doesn't.
 
 Then:
 
-- `bin/private-dependencies-onboard request-app woocommerce/my-plugin` prints the request to post on the Systems Requests P2 for the broker's app on your repo and its dependencies. It lists every repo, because it can't tell which ones have the app already. Org owners also get the app's settings page, to add the repos themselves.
+- `bin/private-dependencies-onboard request-app woocommerce/my-plugin` prints the app request again. It lists every repo, because it can't tell which ones have the app already. Org owners also get the app's settings page, to add the repos themselves.
 - `bin/private-dependencies-onboard guide woocommerce/my-plugin` prints the CI steps again, from your repo's config.
 
-Using an agent? Point it at this page and have it run the script. A check that fails is a reason to stop and ask, not to edit around it.
+**Using an agent?** Point it at this page and have it run the script. A check that fails is a reason to stop and ask, not to edit around it. Don't change settings, rulesets, app installations or other repos (grants included), even with the access to: list what's needed and who has to do it, from the script's output.
 
 ### Inputs and outputs
 
@@ -223,7 +248,17 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 - **A grant is read access.** Anyone who can make the consumer's CI run, and any code that runs in its test jobs, gets the granted files on every run. Copies can't be revoked.
 - **One malformed grant breaks every grant in the file.** The broker then refuses all consumers alike. Check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json) in your CI.
 - **Public consumers expose what you grant to every job they run.** Be especially careful with stubs: granting a stubs package to a public consumer exposes vendors' API signatures to its test jobs, and through them to any code those jobs run. Don't grant stubs to a public consumer unless every vendor whose API is in them has agreed.
-- **Your default branch must be protected by an org ruleset** that requires a pull request with at least one approval, dismisses stale approvals and requires approval of the most recent push. The broker checks this on every request and serves nothing from a repo without it. A repo ruleset doesn't count, because a repo admin controls it.
+- **Your default branch must be protected by an org ruleset.** The broker checks this on every request and serves nothing from a repo without it. A repo ruleset doesn't count, because a repo admin controls it. The ruleset requires pull requests, and either:
+  - at least one approval, stale approvals dismissed and approval of the most recent push; or
+  - in the woocommerce org, code owner review with stale approvals dismissed, and your `CODEOWNERS` file ends with lines that give `.github/a8c-apps.json`, the `CODEOWNERS` file itself and `.github/workflows/` only to woocommerce teams. Every member of those teams can approve a grant. For example (any teams):
+
+    ```
+    /.github/workflows/ @woocommerce/your-team
+    /.github/a8c-apps.json @woocommerce/your-team
+    /.github/CODEOWNERS @woocommerce/your-team
+    ```
+
+    Or a closing `* @woocommerce/your-team`. The last matching line wins, so these lines come last, and the broker counts only literal paths and `*` there. No user can be an owner on them: a user who owns a path can merge their own change to it with no review. GitHub ignores a team that is secret or can't write to the repo, and so does the broker.
 
 ### All-plugins grants
 
@@ -247,13 +282,13 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 
 | Code | What it means | What to do |
 | -- | -- | -- |
-| `not_authorized` | The request was refused before your repo was verified. Deliberately vague. | Check that you call the workflow pinned to a full commit SHA, from a `push`, `pull_request`, `schedule` or `workflow_dispatch` event, on a GitHub-hosted runner. Pull requests from forks, `merge_group`, `pull_request_target` and `workflow_run` are always refused. Then ask Quality Ops whether the broker's app is installed on your repo. If all of that holds, ask the broker's owners, with the request ID. |
+| `not_authorized` | The request was refused before your repo was verified. Deliberately vague. | First check that the broker's app is installed on your repo: until it is, every run gets this. An org owner can see it; otherwise ask, as in [onboarding](#private-consumers-onboarding) step 3. Then check that you call the workflow pinned to a full commit SHA, from a `push`, `pull_request`, `schedule` or `workflow_dispatch` event, on a GitHub-hosted runner. Pull requests from forks, `merge_group`, `pull_request_review`, `pull_request_target` and `workflow_run` are always refused. If all of that holds, ask the broker's owners, with the request ID. |
 | `temporarily_unavailable` | The broker couldn't reach GitHub. | The workflow tries twice more on its own. If it still fails, rerun the job. |
 | `rate_limited` | Too many requests from your repo or run. | Wait a few minutes and rerun. |
 | `config_missing` | Your default branch has no `.github/a8c-apps.json`. | Add one ([onboarding](#private-consumers-onboarding)) and merge it. |
 | `config_invalid` | Your `.github/a8c-apps.json` breaks a rule. The message names the entry and field. | Fix it and check it against the schema. A change takes effect once it's on the default branch. |
 | `dependency_org_not_accepted` | A dependency's org isn't served by the broker. The message lists the orgs that are. | Remove the entry, or ask the broker's owners about that org. |
-| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask Quality Ops whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins`, ask its grant editors ([All-plugins grants](#all-plugins-grants)). If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
+| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask Quality Ops whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins`, ask its grant editors ([All-plugins grants](#all-plugins-grants)). If the grant is already there, the dependency's default branch may lack the org ruleset or the `CODEOWNERS` lines ([Grants](#grants)): `prepare` lists them. |
 | `grant_names_old_repo` | A grant has your repo ID under another name, usually after a rename or transfer. | Ask the dependency's owners to change `consumer` to the name in the message. |
 | `fork_approval_required` | Your repo is public, and some external contributors' fork pull request runs start without approval. | Set **Require approval for all external contributors** ([Public consumers](#public-consumers)). |
 | `grant_visibility_mismatch` | You're granted for another visibility than your repo has now. | Ask the dependency's owners to update the grant's `visibility`. |
@@ -271,6 +306,15 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | Downloading … failed | Re-run all jobs: links expire after a few minutes. If it keeps failing on a large config, split it. |
 | … doesn't match the release asset's sha256 digest / its blob SHA, … isn't the archive of the commit the broker resolved, … bytes; the broker said … | The file changed in transit or on GitHub's side. Rerun. If it persists, tell the dependency's owners. |
 | … is or holds a Git LFS pointer | The dependency stores the file in Git LFS, which these links don't resolve. Its owners have to commit the file itself, or attach it to a release. |
+
+## Reporting a problem
+
+When something in these docs, the script or the workflow is wrong, missing or confusing, tell this repo's owners, with:
+
+- the SHA of this repo you ran the script from, or the `uses:` SHA of the workflow;
+- the repo you were onboarding, and its visibility;
+- the command and the message it printed, or the broker's `code` and request ID;
+- what you expected, and what you tried.
 
 ## Updating
 
