@@ -190,8 +190,8 @@ check_dependencies() {
 			| .required_approving_review_count >= 1 and .dismiss_stale_reviews_on_push and .require_last_push_approval))' <<<"$rules" >/dev/null ||
 			echo "warning: no org ruleset on $dep's $branch requires an approval, dismisses stale approvals and requires approval of the latest push. The broker refuses its files until an org owner adds one." >&2
 		[[ $dep != "$ALL_PLUGINS" ]] || jq -e 'any(.[]; .type == "file_path_restriction" and .ruleset_source_type == "Organization"
-			and (.parameters.restricted_file_paths | index(".github/a8c-apps.json")))' <<<"$rules" >/dev/null ||
-			echo "warning: no org push rule restricts $dep's .github/a8c-apps.json. The broker refuses its files until an org owner adds one." >&2
+			and (.parameters.restricted_file_paths | index(".github/a8c-apps.json")) and (.parameters.ignored_file_paths // []) == [])' <<<"$rules" >/dev/null ||
+			echo "warning: no org push rule restricts $dep's .github/a8c-apps.json with no path exceptions. The broker refuses its files until an org owner adds one." >&2
 	done
 }
 
