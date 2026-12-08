@@ -281,10 +281,14 @@ woo_guide() {
 guide() {
 	local repo=$1 branch=$2 entries=$3 sha=$4 comment=$5 lines path reusable='' callers
 	lines=$(org_downloads_lines "$repo" "$branch")
-	callers=$(woo_pr_ci_callers "$repo" "$branch")
-	if [[ -n $callers ]]; then
-		woo_guide "$callers" "$lines"
-		return
+	if [[ ${repo%%/*} == woocommerce ]]; then
+		callers=$(woo_pr_ci_callers "$repo" "$branch")
+		if [[ -n $callers ]]; then
+			woo_guide "$callers" "$lines"
+			return
+		fi
+		echo "WooCommerce plugins get their private dependencies through \`woocommerce/.github\`'s shared pull request CI, \`${WOO_PR_CI%.yml}-private-deps.yml\`, which has the jobs below built in. $repo doesn't call \`$WOO_PR_CI\` yet: move its pull request CI onto the private-deps variant if you can ($WOO_README). Otherwise, add the jobs yourself:"
+		echo
 	fi
 	while IFS= read -r path; do
 		[[ -n $path ]] || continue
