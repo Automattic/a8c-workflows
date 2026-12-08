@@ -27,7 +27,7 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 For private and internal repos. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
-2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins` packages, ask the broker's owners instead: those grants live in the broker.
+2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, only its grant editors can add one ([All-plugins grants](#all-plugins-grants)).
 3. **Ask for the broker's GitHub App on your repo and each dependency.** File a request on the Systems Requests P2, or ask Quality Ops. The app is only ever installed on selected repositories. It reads files and metadata; it never writes.
 4. **Add `.github/a8c-apps.json` to your repo** and merge it. The broker reads it from the head of the default branch, so a change takes effect only once it merges. Keep any other top-level keys the file already has.
 
@@ -197,8 +197,9 @@ For owners of a dependency. A grant in your repo's `.github/a8c-apps.json` lets 
 | `visibility` | `private` (the default), `internal` or `public`. Must equal the consumer's visibility. If the consumer's visibility changes, its grant stops working until you update this. |
 | `release` | `{ "assets": [names] }`: these asset names, from **every** release that has them, pre-releases and `latest` included. |
 | `archive` | `true`: the source archive of **any tag** in your repo. That's your whole repo's history, as tagged. |
+| `slugs` | Only in `woocommerce/all-plugins`: these plugin slugs' `product-packages/<slug>/<slug>.zip`. |
 
-Each grant has exactly one of `release` or `archive`. At most 500 grants, and 50 asset names per grant.
+Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grants, 50 asset names and 20 slugs per grant.
 
 **Before you approve a grant:**
 
@@ -206,6 +207,14 @@ Each grant has exactly one of `release` or `archive`. At most 500 grants, and 50
 - **One malformed grant breaks every grant in the file.** The broker then refuses all consumers alike. Check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json) in your CI.
 - **Public consumers expose what you grant to every job they run.** Be especially careful with stubs: granting a stubs package to a public consumer exposes vendors' API signatures to its test jobs, and through them to any code those jobs run. Don't grant stubs to a public consumer unless every vendor whose API is in them has agreed.
 - **Your default branch must be protected by an org ruleset** that requires a pull request with at least one approval, dismisses stale approvals and requires approval of the most recent push. The broker checks this on every request and serves nothing from a repo without it. A repo ruleset doesn't count, because a repo admin controls it.
+
+### All-plugins grants
+
+`woocommerce/all-plugins` holds every Marketplace extension, so its grants name plugin slugs (or release assets, such as `php-stubs.zip`), and the broker never serves an archive of it. Its grants are in its own `.github/a8c-apps.json`, like any dependency's, with two differences:
+
+- **Only the `all-plugins-repo-grants` team can change the file.** The Marketplace build server pushes packages straight to `master` and bypasses its review rule, so an org push rule keeps everyone else, the build server included, from pushing any change to the grants file. Ask that team for a grant. Their PR still needs an approval from someone else.
+- **The broker checks for that push rule,** and for `master` as the default branch, on every request. Without them it serves nothing from all-plugins.
+- **The push rule stops new commits to the file, not merges of existing ones.** A grants commit the team pushed but nobody approved, such as an open or abandoned grants PR's branch, can still be merged by any writer with someone's approval. Approve a PR that changes `.github/a8c-apps.json` only if the team asked for it, and delete grants branches that won't merge.
 
 ## Looking up a repo ID
 
@@ -227,7 +236,7 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | `config_missing` | Your default branch has no `.github/a8c-apps.json`. | Add one ([onboarding](#private-consumers-onboarding)) and merge it. |
 | `config_invalid` | Your `.github/a8c-apps.json` breaks a rule. The message names the entry and field. | Fix it and check it against the schema. A change takes effect once it's on the default branch. |
 | `dependency_org_not_accepted` | A dependency's org isn't served by the broker. The message lists the orgs that are. | Remove the entry, or ask the broker's owners about that org. |
-| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask Quality Ops whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins` slugs, ask the broker's owners. If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
+| `dependency_unavailable` | The dependency doesn't exist, isn't granted to you, or the broker can't read it. Deliberately the same for all of those. | Check the `repo` name and `repoId`. Ask Quality Ops whether the broker's app is installed on the dependency. Otherwise ask the dependency's owners to add the grant shown in the message; for `woocommerce/all-plugins`, ask its grant editors ([All-plugins grants](#all-plugins-grants)). If the grant is already there, the dependency's default branch may lack the org ruleset ([Grants](#grants)). |
 | `grant_names_old_repo` | A grant has your repo ID under another name, usually after a rename or transfer. | Ask the dependency's owners to change `consumer` to the name in the message. |
 | `grant_visibility_mismatch` | You're granted for another visibility than your repo has now. | Ask the dependency's owners to update the grant's `visibility`. |
 | `grant_not_covered` | You're granted something, but not what this entry asks for. The message lists what you're granted. | Ask for one of those, or ask the owners to extend the grant. |
