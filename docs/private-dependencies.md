@@ -26,6 +26,8 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 
 For any repo; a public one also needs what [Public consumers](#public-consumers) lists. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
 
+**WooCommerce plugins** use `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`, which has the jobs in step 5 built in, as [that repo's README](https://github.com/woocommerce/.github#caller-contracts) describes. A plugin on its `plugin-pr-ci.yml` switches to it. One that isn't on the shared workflows yet moves onto it if it can, and adds the jobs itself only if it can't. Steps 1 to 4 still apply.
+
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
 2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, only its grant editors can add one ([All-plugins grants](#all-plugins-grants)).
 3. **Ask for the broker's GitHub App on your repo and each dependency.** File a request on the Systems Requests P2, or ask Quality Ops. The app is only ever installed on selected repositories. It reads files and metadata; it never writes.
@@ -150,7 +152,7 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin \
    For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
 2. **Warns about dependencies the broker would refuse:** each one needs an org ruleset on its default branch that requires an approval, dismisses stale approvals and requires approval of the latest push.
 3. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. Pass `--dry-run` to print the file without opening the PR.
-4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the cache, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to.
+4. **Prints the grant each dependency needs,** and how to use the files in CI, in the PR too: the `deps` and `cleanup` jobs pinned to the latest release (or `trunk` before the first one), the path of each file in the cache, and every line in your repo that uses `ORG_DOWNLOADS`, including the shared workflows it's passed to. For a `woocommerce` repo it points you to `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`: instead of the jobs when your CI calls its `plugin-pr-ci.yml`, and ahead of them when it doesn't.
 
 Then:
 
