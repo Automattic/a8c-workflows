@@ -1,8 +1,15 @@
 version: 2
 updates:
+  # Version updates only: SHA-pinned actions get no security alerts. Nothing here merges a bump on its own, since
+  # every caller runs what lands on trunk; a code owner reviews each one.
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - '*'
