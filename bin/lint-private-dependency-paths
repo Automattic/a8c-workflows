@@ -18,7 +18,7 @@ ALLOWED = {
   path: '${{ runner.temp }}/private-dependencies',
   key: '${{ inputs.cache-key-prefix }}-${{ github.run_id }}-${{ github.run_attempt }}'
 }.freeze
-SAVING_ACTIONS = %r{\Aactions/(?:cache|cache/save|upload-artifact|upload-pages-artifact)@}
+SAVING_ACTIONS = %r{\Aactions/(?:cache|cache/save|upload-artifact|upload-pages-artifact)@}i
 EXPANSIONS = {
   /\$\{\{\s*runner\.temp\s*\}\}|\$\{?RUNNER_TEMP\}?/ => '/home/runner/work/_temp',
   /\$\{\{\s*github\.workspace\s*\}\}|\$\{?GITHUB_WORKSPACE\}?/ => WORKSPACE,
