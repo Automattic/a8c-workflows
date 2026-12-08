@@ -1,0 +1,127 @@
+# Releases this repo: drafts the next vMAJOR.MINOR.PATCH release on the current trunk commit, then
+# publishes it once a code owner approves the `release` environment. Publishing creates the tag;
+# immutable releases stop it being moved or deleted afterwards. See "Versioning" in README.md.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Part of the version to bump: major for a breaking change to any workflow"
+        type: choice
+        options: [patch, minor, major]
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: Draft the release
+    if: github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.draft.outputs.tag }}
+      release-id: ${{ steps.draft.outputs.release-id }}
+    steps:
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+
+          # Release only the current trunk head: a re-run of an old run would otherwise release an older commit.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/trunk" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::trunk has moved on since this run started. Run the workflow again."
+            exit 1
+          fi
+
+          # Highest vX.Y.Z tag; the first release is v1.0.0 whatever the bump.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref | ltrimstr("refs/tags/")')
+          latest=$({ grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || true; } <<< "$tags" | sort -V | tail -n 1)
+          if [[ -z "$latest" ]]; then
+            tag=v1.0.0
+          else
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            case "$BUMP" in
+              major) tag="v$((major + 1)).0.0" ;;
+              minor) tag="v$major.$((minor + 1)).0" ;;
+              patch) tag="v$major.$minor.$((patch + 1))" ;;
+              *) echo "::error::Unknown bump: $BUMP"; exit 1 ;;
+            esac
+          fi
+
+          # A rejected or failed run leaves its draft behind. Someone deletes it by hand: never this job.
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\") | .id")
+          if [[ -n "$existing" ]]; then
+            echo "::error::A release or draft for $tag already exists, probably left by an earlier run. Delete the draft on the Releases page, then run the workflow again."
+            exit 1
+          fi
+
+          id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="$tag" \
+            -F draft=true -F generate_release_notes=true --jq .id)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release-id=$id" >> "$GITHUB_OUTPUT"
+          {
+            echo "Drafted [$tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases) on \`$GITHUB_SHA\` (previous: ${latest:-none})."
+            echo
+            echo "Edit the draft's notes: name the workflows that changed and call out anything breaking. Then approve the \`release\` deployment to publish it."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish the release
+    needs: draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.draft.outputs.tag }}
+          RELEASE_ID: ${{ needs.draft.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+
+          # The draft must still be this run's: same tag, same commit, unpublished, no assets. Its notes may have been edited.
+          got=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.draft, .tag_name, .target_commitish, (.assets | length)] | @tsv')
+          if [[ "$got" != "true"$'\t'"$TAG"$'\t'"$GITHUB_SHA"$'\t'0 ]]; then
+            echo "::error::The draft release changed since this run made it (draft, tag, commit, assets: $got). Delete it, then run the workflow again."
+            exit 1
+          fi
+          # Publishing creates the tag. One pushed by hand in the meantime would be used as it is, whatever it points at.
+          if err=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2>&1); then
+            echo "::error::Tag $TAG already exists. Delete it, then run the workflow again."
+            exit 1
+          elif [[ "$err" != *"(HTTP 404)"* ]]; then
+            echo "::error::Couldn't check whether tag $TAG exists: $err"
+            exit 1
+          fi
+
+          # trunk may have moved while the run waited for approval. Checked last, right before publishing.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/trunk" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::trunk has moved on since this run started. Delete the draft $TAG on the Releases page, then run the workflow again."
+            exit 1
+          fi
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --silent \
+            -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -F draft=false -f make_latest=true
+
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq 'select(.object.type == "commit") | .object.sha')
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Published $TAG, but the tag points at ${sha:-a non-commit object}, not $GITHUB_SHA. Tell the repo owners."
+            exit 1
+          fi
+          echo "Published [$TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG) on \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
