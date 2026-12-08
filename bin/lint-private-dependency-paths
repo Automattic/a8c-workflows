@@ -1,0 +1,94 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Fails when a step in this repo's workflows or actions could save the private dependencies' download folder to a
+# cache or an artifact. Anyone who can read a repo can download its artifacts, and a cache other than the download
+# workflow's own outlives the run's cleanup. Run from the repo root; CI runs it on every pull request.
+
+require 'date'
+require 'yaml'
+
+DOWNLOADS = '/home/runner/work/_temp/private-dependencies'
+WORKSPACE = '/home/runner/work/repo/repo'
+# The one step allowed to cache the folder: the download job's save step in private-dependencies.yml.
+ALLOWED = {
+  file: '.github/workflows/private-dependencies.yml',
+  job: 'download',
+  uses: 'actions/cache/save@',
+  path: '${{ runner.temp }}/private-dependencies',
+  key: '${{ inputs.cache-key-prefix }}-${{ github.run_id }}-${{ github.run_attempt }}'
+}.freeze
+SAVING_ACTIONS = %r{\Aactions/(?:cache|cache/save|upload-artifact|upload-pages-artifact)@}i
+EXPANSIONS = {
+  /\$\{\{\s*runner\.temp\s*\}\}|\$\{?RUNNER_TEMP\}?/ => '/home/runner/work/_temp',
+  /\$\{\{\s*github\.workspace\s*\}\}|\$\{?GITHUB_WORKSPACE\}?/ => WORKSPACE,
+  %r{\A~(?=/|\z)} => '/home/runner'
+}.freeze
+
+# True when one of the directories is the other or holds it.
+def related?(a, b)
+  a == b || a.start_with?("#{b}/") || b.start_with?("#{a}/")
+end
+
+# True when the path could include the download folder, or can't be resolved well enough to tell.
+def covers_downloads?(path)
+  EXPANSIONS.each { |pattern, value| path = path.gsub(pattern, value) }
+  return true if path.include?('$')
+
+  path = File.join(WORKSPACE, path) unless path.start_with?('/')
+  parts = []
+  path.split('/').each do |part|
+    next if part.empty? || part == '.'
+    return true if part == '..'
+
+    parts << part
+  end
+  # Up to the first segment with a wildcard: a wildcard could match anything under the folder before it.
+  literal = parts.take_while { |part| !part.match?(/[*?\[{]/) }
+  return true if literal.empty?
+
+  related?("/#{literal.join('/')}", DOWNLOADS)
+end
+
+# [job id, step] for each step of a workflow's jobs or a composite action.
+def steps(doc)
+  return [] unless doc.is_a?(Hash)
+
+  jobs = doc['jobs'].is_a?(Hash) ? doc['jobs'] : {}
+  pairs = jobs.flat_map { |id, job| job.is_a?(Hash) ? Array(job['steps']).map { |step| [id, step] } : [] }
+  (pairs + Array(doc.dig('runs', 'steps')).map { |step| [nil, step] }).select { |_, step| step.is_a?(Hash) }
+end
+
+def allowed?(file, job, step, paths)
+  file == ALLOWED[:file] && job == ALLOWED[:job] && step['uses'].start_with?(ALLOWED[:uses]) &&
+    paths == [ALLOWED[:path]] && step.dig('with', 'key') == ALLOWED[:key]
+end
+
+files = `git ls-files -z`.split("\0").select do |f|
+  f.match?(%r{\A\.github/workflows/[^/]+\.ya?ml\z}) || File.basename(f).match?(/\Aaction\.ya?ml\z/)
+end
+abort 'git ls-files failed.' unless $?.success?
+
+errors = 0
+allowed = 0
+files.sort.each do |file|
+  steps(YAML.safe_load(File.read(file), permitted_classes: [Date, Time], aliases: true)).each do |job, step|
+    next unless step['uses'].is_a?(String) && step['uses'].match?(SAVING_ACTIONS)
+
+    paths = step.dig('with', 'path').to_s.lines.map(&:strip).reject { |p| p.empty? || p.start_with?('!') }
+    if allowed?(file, job, step, paths)
+      allowed += 1
+      next if allowed == 1
+    end
+
+    paths.select { |p| covers_downloads?(p) }.each do |p|
+      puts "::error file=#{file}::#{step['uses'].split('@').first} saves #{p}, which could include the private " \
+           "dependencies (#{ALLOWED[:path]}), or can't be checked. Only the #{ALLOWED[:job]} job's save step in " \
+           "#{ALLOWED[:file]} may cache them."
+      errors += 1
+    end
+  end
+end
+
+abort "#{errors} step path(s) could save the private dependencies." if errors.positive?
+puts "Checked #{files.length} file(s): no step caches or uploads the private dependencies."
