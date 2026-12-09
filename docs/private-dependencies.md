@@ -159,7 +159,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
 
 ### Onboarding with the script
 
-[`bin/private-dependencies-onboard`](../bin/private-dependencies-onboard) runs from a clone of this repo and needs `gh` and `jq`. You need write access to the repo you onboard.
+[`bin/private-dependencies-onboard`](../bin/private-dependencies-onboard) runs from a clone of this repo and needs `gh` and `jq`. `prepare` needs write access to the repo you onboard; `discover` only reads it.
 
 Start with `discover`, to work out what to list:
 
@@ -167,13 +167,14 @@ Start with `discover`, to work out what to list:
 bin/private-dependencies-onboard discover woocommerce/my-plugin
 ```
 
-It reads your default branch's workflows, actions, `bin/` scripts (hooks included) and Composer and npm manifests, and lists each private repo they fetch from, with the file and line. It only finds candidates: check what each line fetches, and whether CI still needs it, before you name it to `prepare`. It sorts them into:
+It reads your default branch's `.github/` (workflows, actions, scripts), `bin/` (hooks included), and the `composer.json` at the top and in `tools/*/` (where PHPStan's stubs are often installed), and lists each private repo they fetch from, with the file and line. It only finds candidates: check what each line fetches, and whether CI still needs it, before you name it to `prepare`. It sorts them into:
 
 - **downloads the broker serves:** release assets, tag archives and `all-plugins` packages;
-- **packages installed from private repos** (Composer or npm): a tag archive or release asset can often take their place, through a Composer `path` repository or a local npm install;
-- **checkouts, clones and file reads** the broker can't replace. [Report them](#reporting-a-problem), so we know what it should support next.
+- **Composer packages installed from private repos:** a release asset or tag archive can often take their place, through a Composer `path` repository;
+- **repo names built at run time,** such as `repository: ${{ matrix.repo }}`, to work out and check by hand;
+- **checkouts, clones, file reads and branch archives** the broker can't replace. [Report them](#reporting-a-problem), so we know what it should support next.
 
-It leaves out public repos, which need no token, and misses commands split over several lines and repo names that aren't written out.
+It leaves out public repos, which need no token, and comment lines, and misses commands split over several lines.
 
 Then name the dependencies to `prepare`:
 
@@ -190,7 +191,7 @@ Run it with `--dry-run` first. `prepare` looks up each repo ID, then:
    - One ruleset that requires pull requests. In the woocommerce org: with code owner review and stale approvals dismissed. Elsewhere: with at least one approval, stale approvals dismissed, approval of the latest push and code owner review. The message lists what the closest ruleset lacks.
    - In the woocommerce org, `CODEOWNERS` ends with lines that give `.github/a8c-apps.json`, the `CODEOWNERS` file itself and `.github/workflows/` only to woocommerce teams, as [Grants](#grants) describes for dependencies. Elsewhere, it gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
 
-   When no ruleset does, an owner of your org adds the repo to an org ruleset that requires this; don't add one yourself. Who can bypass a ruleset is for org owners to keep in check; the script doesn't check it. Change `CODEOWNERS` through a PR.
+   When no ruleset does, an owner of your org adds the repo to an org ruleset that requires this; don't add one yourself. Who can bypass a ruleset is for org owners to keep in check; the script doesn't check it. Add missing `CODEOWNERS` lines in the PR `prepare` opens (step 2), not a separate one: GitHub asks for review only from the code owners on the base branch, so lines that land with the config need no review from the teams they add, while a later config change would.
    For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
 2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. `--dry-run` prints the file instead. The branch is always `add/private-dependencies`: if an earlier run left one, the script stops and says how to recover.
 3. **Prints what others have to do before CI can download,** in the PR too, each with who does it: merging this PR, the app request to post, each dependency's grant, and each dependency the broker would refuse for its protection.
@@ -277,7 +278,7 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 
     Or a closing `* @woocommerce/your-team`. The last matching line wins, so these lines come last, and the broker counts only literal paths and `*` there. No user can be an owner on them: a user who owns a path can merge their own change to it with no review. GitHub ignores a team that is secret or can't write to the repo, and so does the broker.
 
-    GitHub takes code owners from a pull request's base branch, so the pull request that adds these lines doesn't need those teams' review. The broker reads `CODEOWNERS` only at the head of your default branch and can't tell whether grants already in the file were reviewed. When the lines land, the teams should read the grants file as it stands.
+    GitHub takes code owners from a pull request's base branch, so the pull request that adds these lines doesn't need those teams' review. Add them in the same pull request as your first grants: once they're on the default branch, a grants change needs those teams' review. The broker reads `CODEOWNERS` only at the head of your default branch and can't tell whether grants already in the file were reviewed. When the lines land, the teams should read the grants file as it stands.
 
 ### All-plugins grants
 
