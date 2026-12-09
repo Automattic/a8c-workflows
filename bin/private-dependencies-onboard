@@ -84,7 +84,7 @@ file_at() {
 # The last CODEOWNERS line matching a path wins. A matching line with no owners
 # leaves the path unowned. Patterns follow gitignore rules, minus negation.
 owned() {
-	jq -n --arg path "$2" '
+	jq -n --arg path "$2" --arg text "$1" '
 		def glob_re:
 			endswith("/") as $dir
 			| rtrimstr("/")
@@ -95,21 +95,25 @@ owned() {
 			| gsub("\\*"; "[^/]*") | gsub("\\?"; "[^/]")
 			| gsub("\u0001"; "(.*/)?") | gsub("\u0002"; "(/.*)?") | gsub("\u0003"; ".*")
 			| (if $anchored then "^" else "^(.*/)?" end) + . + (if $dir then "/.*$" else "(/.*)?$" end);
-		[ $ARGS.positional[0] | split("\n")[]
+		[ $text | split("\n")[]
 			| sub("(^|\\s+)#.*$"; "") | [splits("\\s+")] | map(select(length > 0))
 			| select(length > 0)
 			| { pattern: .[0], owners: .[1:] } ]
 		| map(select(. as $l | $path | test($l.pattern | glob_re)))
 		| (last // { owners: [] }).owners | length > 0
-	' --args "$1" | grep -q true
+	' | grep -q true
 }
 
 # CODEOWNERS on a branch: its path on the first line, then its text. GitHub uses the first of these that
-# exists, and doesn't look further when it can't read that one. Returns 1 for that, 2 when there's none.
+# exists, and doesn't look further when it can't read that one. Returns 1 for that, 2 when there's none,
+# 3 when GitHub doesn't answer.
 codeowners_at() {
 	local repo=$1 ref=$2 path file
 	for path in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
-		file=$(api "repos/$repo/contents/$path?ref=$ref") || continue
+		file=$(gh api "repos/$repo/contents/$path?ref=$ref" 2>/dev/null) || {
+			jq -e '.status == "404"' <<<"$file" >/dev/null 2>&1 && continue
+			return 3
+		}
 		jq -e '.type == "file" and .encoding == "base64"' <<<"$file" >/dev/null || return 1
 		echo "$path"
 		jq -r '.content | gsub("\n"; "") | @base64d' <<<"$file"
@@ -123,7 +127,7 @@ codeowners_at() {
 # paths count, and GitHub ignores the lines it reports errors on ($4, a JSON array of line numbers). Teams only:
 # a user who owns a path can merge their own change to it with no review.
 teams_own() {
-	jq -n -e --arg org "$1" --arg path "$3" --argjson errors "$4" '
+	jq -n -e --arg org "$1" --arg text "$2" --arg path "$3" --argjson errors "$4" '
 		def covers($target; $isdir):
 			($target | split("/")) as $s
 			| any(.[]; . as $p | $p == "*" or (($p | sub("^/+"; "") | sub("/+$"; "")) as $name
@@ -131,8 +135,8 @@ teams_own() {
 				| any(range($s | length; 0; -1); . as $n
 					| (if $anchored then $s[:$n] | join("/") else $s[$n - 1] end) as $c
 					| $name != "" and $name == $c and ($isdir or $n < ($s | length) or ($p | endswith("/") | not)))));
-		[$ARGS.positional[0] | split("\n") | to_entries[] | { n: (.key + 1), l: (.value | rtrimstr("\r")) }
-			| select((.l | test("^\\s*$")) or (.l | startswith("#")) | not)]
+		[$text | split("\n") | to_entries[] | { n: (.key + 1), l: (.value | rtrimstr("\r")) }
+			| select((.l | test("^[ \t\n\r\u0000\u000b]*$")) or (.l | startswith("#")) | not)]
 		| reverse
 		| reduce .[] as $x ({ done: false, pats: [] };
 			if .done then .
@@ -143,7 +147,7 @@ teams_own() {
 			end)
 		| .pats
 		| covers(".github/a8c-apps.json"; false) and covers($path; false) and covers(".github/workflows"; true)
-	' --args "$2" >/dev/null
+	' >/dev/null
 }
 
 # Lines that pass teams_own for org $1 in CODEOWNERS at $2.
@@ -156,13 +160,21 @@ codeowners_gap() {
 	local repo=$1 ref=$2 org=${1%%/*} out status=0 path errors
 	out=$(codeowners_at "$repo" "$ref") || status=$?
 	if [[ $status -eq 1 ]]; then
-		echo "GitHub uses a CODEOWNERS file on $ref that can't be read as a file. Make it a plain file under 1 MB."
+		echo "GitHub uses a CODEOWNERS file on \`$ref\` that can't be read as a file. Make it a plain file under 1 MB."
+	elif [[ $status -eq 3 ]]; then
+		echo "GitHub didn't answer for CODEOWNERS on \`$ref\`. Try again."
 	elif [[ $status -ne 0 ]]; then
-		echo "no CODEOWNERS file on $ref. Add .github/CODEOWNERS, ending with lines like these, each naming only $org teams:"
+		echo "no CODEOWNERS file on \`$ref\`. Add .github/CODEOWNERS, ending with lines like these, each naming only $org teams:"
 		team_lines "$org" .github/CODEOWNERS | indent 4
 	else
 		path=$(head -1 <<<"$out")
-		errors=$(api "repos/$repo/codeowners/errors?ref=$ref" -q "[.errors[] | select(.path == \"$path\") | .line]") || errors='[]'
+		# Like the broker: errors it can't read, or can't place on a line of this file, fail the check.
+		errors=$(api "repos/$repo/codeowners/errors?ref=$ref" | jq -c --arg path "$path" '.errors
+			| if type == "array" and all(.[]; .path == $path and (.line | type) == "number") then map(.line) else null end') || errors=null
+		if [[ $errors == null ]]; then
+			echo "GitHub's CODEOWNERS errors for $path on \`$ref\` can't be read or placed. Check them in the file's view on GitHub and try again."
+			return
+		fi
 		teams_own "$org" "$(tail -n +2 <<<"$out")" "$path" "$errors" || {
 			echo "$path doesn't end with lines that give only $org teams these paths, such as the ones below (or a closing \`* @$org/<team>\`). The last matching line wins, so keep them last. Users can't be owners there: a user who owns a path merges their own change to it unreviewed. GitHub also skips a team that is secret or can't write to the repo:"
 			team_lines "$org" "$path" | indent 4
@@ -280,7 +292,7 @@ ruleset() {
 		shift
 	done
 	jq -n --argjson need "$(review_rule "$org")" --argjson bypass "$bypass" '{
-		name: "Default branch: reviewed PRs only",
+		name: "Default branch: pull requests only",
 		target: "branch",
 		enforcement: "active",
 		conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
@@ -406,7 +418,7 @@ refused_events() {
 		on && /^[^ \t#]/ { on = 0 }
 		on && /^  - / { v = $0; sub(/^  - /, "", v); print v }
 		on && /^  [A-Za-z_]+:/ { v = $0; sub(/^  /, "", v); sub(/:.*/, "", v); print v }
-	' | tr -s ' \t' '\n' | grep . | grep -vxE 'push|pull_request|schedule|workflow_dispatch|workflow_call' | sort -u | paste -sd' ' - || true
+	' | tr -d "\"'" | tr -s ' \t' '\n' | grep . | grep -vxE 'push|pull_request|schedule|workflow_dispatch|workflow_call' | sort -u | paste -sd' ' - || true
 }
 
 # Indents stdin by $1 spaces.
@@ -433,11 +445,11 @@ woo_guide() {
 	echo "2. Make the other changes woocommerce/.github's README lists for it, such as the E2E hook and the PHPStan stubs: $WOO_README"
 	echo
 	if [[ -n $lines ]]; then
-		echo "3. Stop passing \`ORG_DOWNLOADS\` to it. Keep the secret: other workflows still use it until they move to the broker too. It appears in:"
+		echo "3. Stop passing \`ORG_DOWNLOADS\` to it. Keep the secret: other workflows still use it until they move to the broker too. Once none do, an owner of the woocommerce org removes the repo from the secret's repository access. It appears in:"
 		echo
 		fenced <<<"$lines"
 	else
-		echo "3. Nothing in the repo mentions \`ORG_DOWNLOADS\`."
+		echo "3. Nothing in the repo mentions \`ORG_DOWNLOADS\`. An owner of the woocommerce org can remove the repo from the secret's repository access."
 	fi
 	echo
 	echo "More: $DOCS#private-consumers-onboarding"
@@ -446,7 +458,7 @@ woo_guide() {
 # How to use the files in CI, as markdown: the jobs to add, where each file lands, and what to replace.
 guide() {
 	local repo=$1 branch=$2 entries=$3 sha=$4 comment=$5 lines path text call reusable='' refused='' events callers own
-	lines=$(org_downloads_lines "$repo" "$branch")
+	lines=$(org_downloads_lines "$repo" "$branch") || die "can't read $repo's files on $branch to look for ORG_DOWNLOADS."
 	if [[ ${repo%%/*} == woocommerce ]]; then
 		callers=$(woo_pr_ci_callers "$repo" "$branch")
 		if [[ -n $callers ]]; then
@@ -497,13 +509,13 @@ cleanup:
         GH_TOKEN: \${{ github.token }}
         KEY: \${{ needs.deps.outputs.cache-key }}
       run: |
+        gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY"
         # Older than 6 hours: longer than any run needs its cache.
         gh cache list --repo "\$GITHUB_REPOSITORY" --key "\${KEY%-*-*}-" --limit 100 --json key,createdAt \\
           --jq '.[] | select((.createdAt | sub("\\\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
           while read -r old; do
             gh cache delete "\$old" --repo "\$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache \$old."
-          done
-        gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY"
+          done || echo "::warning::Couldn't list old caches to delete."
 EOF
 	echo
 	echo "2. In each job that uses the files, add \`needs: deps\` and this step before anything reads them:"
@@ -549,7 +561,7 @@ EOF
 	echo
 	echo "4. Keep \`id-token: write\` on \`deps\` only, don't pass \`secrets: inherit\`, and keep the files under \`\$RUNNER_TEMP\`, never in a path you cache or upload."
 	echo
-	echo "5. Move test CI only: runs for \`push\`, \`pull_request\`, \`schedule\` and \`workflow_dispatch\`. Leave release and deploy workflows as they are, and keep the \`ORG_DOWNLOADS\` secret for them."
+	echo "5. Move test CI only: runs for \`push\`, \`pull_request\`, \`schedule\` and \`workflow_dispatch\`. Leave release and deploy workflows as they are, and keep the \`ORG_DOWNLOADS\` secret for them. Once nothing in the repo uses it, an org owner removes the repo from the secret's repository access."
 	echo
 	echo "More: $DOCS#private-consumers-onboarding"
 }
@@ -704,7 +716,7 @@ Gets this repo's private dependencies from the private dependencies broker inste
 
 ## Before CI can download
 
-Each of these is someone else's change: ask for it, don't make it yourself.
+Apart from merging this PR, each of these is someone else's change: ask for it, don't make it yourself.
 
 $steps
 
@@ -720,7 +732,7 @@ EOF
 	fi
 
 	echo
-	echo "Before CI can download. Each of these is someone else's change: ask for it, don't make it yourself."
+	echo "Before CI can download. Apart from merging the config PR, each of these is someone else's change: ask for it, don't make it yourself."
 	echo
 	echo "$steps"
 	echo

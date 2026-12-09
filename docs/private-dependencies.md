@@ -27,12 +27,12 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 
 For any repo; a public one also needs what [Public consumers](#public-consumers) lists. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
 
-**What moves:** test CI, meaning runs for `push`, `pull_request`, `schedule` and `workflow_dispatch`. Release and deploy workflows stay as they are, and so does the `ORG_DOWNLOADS` secret they use.
+**What moves:** test CI, meaning runs for `push`, `pull_request`, `schedule` and `workflow_dispatch`. Release and deploy workflows stay as they are, and so does the `ORG_DOWNLOADS` secret they use. Once nothing in a repo uses the secret, an org owner removes the repo from its repository access.
 
 **In this order:**
 
 1. A PR that adds `.github/a8c-apps.json` (step 4). It changes nothing on its own, so it can merge first.
-2. Changes other people make: the app (step 3), the grants (step 2), and the protection each dependency needs ([Grants](#grants)). The script lists them, with who makes each.
+2. Changes other people make: the app (step 3), the grants (step 2), and the protection each dependency needs ([Grants](#grants)). They can happen before or after 1 merges. The script lists them, with who makes each.
 3. A separate PR that switches CI (step 5). Its download job fails until 1 and 2 are done. One PR that does both can't pass: the broker reads the config only from the default branch.
 
 **WooCommerce plugins** use `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`, which has the jobs in step 5 built in, as [that repo's README](https://github.com/woocommerce/.github#caller-contracts) describes. A plugin on its `plugin-pr-ci.yml` switches to it. Steps 1 to 4 still apply. A plugin that isn't on the shared workflows yet moves onto them only when all of this holds; otherwise it adds the jobs itself:
@@ -126,13 +126,13 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
              GH_TOKEN: ${{ github.token }}
              KEY: ${{ needs.deps.outputs.cache-key }}
            run: |
+             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
              # Older than 6 hours: longer than any run needs its cache.
              gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json key,createdAt \
                --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
                while read -r old; do
                  gh cache delete "$old" --repo "$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache $old."
-               done
-             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
+               done || echo "::warning::Couldn't list old caches to delete."
    ```
 
    - If the jobs that use the files have an `if:`, give `deps` the same one, so runs that use no files don't call the broker.
