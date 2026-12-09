@@ -132,7 +132,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
            run: |
              deleted=0
              gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" || deleted=$?
-             # Older than 6 hours: longer than any run needs its cache.
+             # Older than 6 hours: past the window for Re-run failed jobs.
              gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json key,createdAt \
                --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
                while read -r old; do
@@ -148,7 +148,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
    - Keep the files outside the workspace, under `${{ runner.temp }}`, and never upload them as an artifact or save them to another cache. Anyone who can read the repo can download an artifact.
    - The cache has no download in the UI or the API: only workflow runs in your repo can restore it. A run can restore caches saved on its own ref and on the default branch, so a cache saved by a default-branch run (`push`, `schedule`, a dispatch on trunk) is open to every branch's runs until cleanup deletes it. Keep the cleanup job.
    - Keep fork pull request workflows off for private repos (the org's Actions setting). With them on, anyone who can read the repo could fork it, and their pull request's workflow could restore caches saved on its base branch.
-   - When a job that uses the files fails in a pull request run, rerun it with **Re-run failed jobs** within 6 hours: the run keeps its cache for that, and the first cleanup to run in the repo after that deletes it. Rerun anything else with **Re-run all jobs**: its cache is gone.
+   - When a job that uses the files fails in a pull request run, rerun it with **Re-run failed jobs** within 6 hours: the run keeps its cache for that, and a later cleanup deletes it. Rerun anything else with **Re-run all jobs**: its cache is gone.
    - Before you make a private repo public, delete its `private-dependencies-*` caches under Actions > Caches.
 
    **wp-env** mounts plugins from paths in its config, and takes absolute paths but not local ZIP files. Unzip each plugin under `$RUNNER_TEMP` and point an untracked `.wp-env.override.json` at it, so the files stay out of the workspace:
