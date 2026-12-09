@@ -42,7 +42,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
 - someone can change the branch rulesets' required checks, which get new names.
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
-2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, only its grant editors can add one ([All-plugins grants](#all-plugins-grants)).
+2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, open the grants PR yourself and ask its grant editors to review it ([All-plugins grants](#all-plugins-grants)).
 3. **Ask for the broker's GitHub App on your repo and each dependency.** An org owner adds it. Post on the Systems Requests P2 and cc Quality Ops; for the woocommerce org, also cc `@nerrad`. The script prints the request. The app is only ever installed on selected repositories. It reads contents, metadata and pull requests, and on public repos their Actions settings; it never writes.
 4. **Add `.github/a8c-apps.json` to your repo** and merge it. The broker reads it from the head of the default branch, so a change takes effect only once it merges. Keep any other top-level keys the file already has.
 
@@ -284,9 +284,9 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 
 `woocommerce/all-plugins` holds every Marketplace extension, so its grants name plugin slugs (or release assets, such as `php-stubs.zip`), and the broker never serves an archive of it. Its grants are in its own `.github/a8c-apps.json`, like any dependency's, with two differences:
 
-- **Only the `all-plugins-repo-grants` team can change the file.** The Marketplace build server pushes packages straight to `master` and bypasses its review rule, so an org push rule keeps everyone else, the build server included, from pushing any change to the grants file. Ask that team for a grant. Their PR still needs an approval from someone else.
+- **Only all-plugins admins can push changes to the file.** The Marketplace build server pushes packages straight to `master` and bypasses its review rule, so an org push rule keeps everyone without the admin role on all-plugins, the build server included, from pushing any change to the grants file. The rule covers every branch and fork, and Automatticians have the admin role. To add a grant, open a PR from a branch and ask the `all-plugins-repo-grants` team to review it. It needs an approval from someone else before it merges.
 - **The broker checks for that push rule,** and for `master` as the default branch, on every request. Without them it serves nothing from all-plugins.
-- **The push rule stops new commits to the file, not merges of existing ones.** A grants commit the team pushed but nobody approved, such as an open or abandoned grants PR's branch, can still be merged by any writer with someone's approval. Approve a PR that changes `.github/a8c-apps.json` only if the team asked for it, and delete grants branches that won't merge.
+- **The push rule stops new commits to the file, not merges of existing ones.** A grants commit an admin pushed but nobody approved, such as an open or abandoned grants PR's branch, can still be merged by any writer with someone's approval. Leave approving a PR that changes `.github/a8c-apps.json` to the `all-plugins-repo-grants` team, and delete grants branches that won't merge.
 
 ## Looking up a repo ID
 

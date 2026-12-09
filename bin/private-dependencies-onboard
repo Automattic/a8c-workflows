@@ -602,8 +602,9 @@ blocking_steps() {
 		done
 		while IFS= read -r line; do
 			jq -r --arg all "$ALL_PLUGINS" --arg contact "$(contact "${ALL_PLUGINS%%/*}")" '"- **\(.repo)**: "
-				+ (if .repo == $all then "the `all-plugins-repo-grants` team (to ask, \($contact)) adds" else "its owners add" end)
-				+ " this grant to `privateDependencyGrants` in its `.github/a8c-apps.json`, through a pull request:"' <<<"$line"
+				+ (if .repo == $all
+					then "an all-plugins admin opens a pull request that adds this grant to `privateDependencyGrants` in its `.github/a8c-apps.json`, and the `all-plugins-repo-grants` team reviews it (to ask, \($contact)):"
+					else "its owners add this grant to `privateDependencyGrants` in its `.github/a8c-apps.json`, through a pull request:" end)' <<<"$line"
 			echo
 			jq -c .grant <<<"$line" | fenced json
 		done < <(grants "$consumer" "$consumer_id" "$visibility" "$entries")
