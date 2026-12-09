@@ -10,6 +10,7 @@ BRANCH=add/private-dependencies
 ALL_PLUGINS=woocommerce/all-plugins
 DOCS=https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md
 WOO_PR_CI=woocommerce/.github/.github/workflows/plugin-pr-ci.yml
+WOO_CRON_CI=woocommerce/.github/.github/workflows/plugin-cron-ci.yml
 WOO_README=https://github.com/woocommerce/.github#caller-contracts
 REPO_RE='^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$'
 
@@ -346,13 +347,16 @@ org_downloads_lines() {
 	done
 }
 
-# Workflows in the repo that call woocommerce/.github's pull request CI, which has a variant with the jobs built in.
-woo_pr_ci_callers() {
-	local repo=$1 branch=$2 path
+# Workflows in the repo that call woocommerce/.github's pull request or cron CI, which have variants with the jobs
+# built in: `pr <path>` and `cron <path>` lines.
+woo_ci_callers() {
+	local repo=$1 branch=$2 path text
 	gh api "repos/$repo/git/trees/$branch?recursive=1" \
 		-q '.tree[] | select(.type == "blob" and (.path | test("^\\.github/workflows/.*\\.ya?ml$"))) | .path' |
 		while IFS= read -r path; do
-			if file_at "$repo" "$path" "$branch" | grep -qF "uses: $WOO_PR_CI@"; then echo "$path"; fi
+			text=$(file_at "$repo" "$path" "$branch")
+			if grep -qF "uses: $WOO_PR_CI@" <<<"$text"; then echo "pr $path"; fi
+			if grep -qF "uses: $WOO_CRON_CI@" <<<"$text"; then echo "cron $path"; fi
 		done
 }
 
@@ -400,21 +404,37 @@ fenced() {
 	echo '   ```'
 }
 
-# The guide for a WooCommerce plugin on woocommerce/.github's pull request CI: switch to its private-deps variant.
+# The guide for a WooCommerce plugin on woocommerce/.github's pull request or cron CI: switch to the private-deps
+# variants.
 woo_guide() {
-	local callers=$1 lines=$2
-	echo "1. Don't add the \`deps\` and \`cleanup\` jobs yourself: \`${WOO_PR_CI%.yml}-private-deps.yml\` has them. Switch these workflows from \`$WOO_PR_CI\` to it, pinned to a full commit SHA on \`woocommerce/.github\`'s trunk, and grant its job \`id-token: write\` and \`actions: write\`:"
+	local pr=$1 cron=$2 lines=$3 n=1
+	if [[ -n $pr ]]; then
+		echo "$n. Don't add the \`deps\` and \`cleanup\` jobs yourself: \`${WOO_PR_CI%.yml}-private-deps.yml\` has them. Switch these workflows from \`$WOO_PR_CI\` to it, pinned to a full commit SHA on \`woocommerce/.github\`'s trunk, and grant its job \`id-token: write\` and \`actions: write\`:"
+		echo
+		fenced <<<"$pr"
+		echo
+		n=$((n + 1))
+	fi
+	if [[ -n $cron ]]; then
+		if [[ -n $pr ]]; then
+			echo "$n. In the same PR, switch these from \`$WOO_CRON_CI\` to \`${WOO_CRON_CI%.yml}-private-deps.yml\` the same way. Once PHPStan's stubs come from the broker, the plain cron workflow can't install them:"
+		else
+			echo "$n. Don't add the \`deps\` and \`cleanup\` jobs yourself: \`${WOO_CRON_CI%.yml}-private-deps.yml\` has them. Switch these workflows from \`$WOO_CRON_CI\` to it, pinned to a full commit SHA on \`woocommerce/.github\`'s trunk, and grant its job \`id-token: write\` and \`actions: write\`:"
+		fi
+		echo
+		fenced <<<"$cron"
+		echo
+		n=$((n + 1))
+	fi
+	echo "$n. Make the other changes woocommerce/.github's README lists for them, such as the E2E hook and the PHPStan stubs: $WOO_README"
 	echo
-	fenced <<<"$callers"
-	echo
-	echo "2. Make the other changes woocommerce/.github's README lists for it, such as the E2E hook and the PHPStan stubs: $WOO_README"
-	echo
+	n=$((n + 1))
 	if [[ -n $lines ]]; then
-		echo "3. Stop passing \`ORG_DOWNLOADS\` to it. Keep the secret: other workflows still use it until they move to the broker too. Once none do, an owner of the woocommerce org removes the repo from the secret's repository access. It appears in:"
+		echo "$n. Stop passing \`ORG_DOWNLOADS\` to them. Keep the secret: other workflows still use it until they move to the broker too. Once none do, an owner of the woocommerce org removes the repo from the secret's repository access. It appears in:"
 		echo
 		fenced <<<"$lines"
 	else
-		echo "3. Nothing in the repo mentions \`ORG_DOWNLOADS\`. An owner of the woocommerce org can remove the repo from the secret's repository access."
+		echo "$n. Nothing in the repo mentions \`ORG_DOWNLOADS\`. An owner of the woocommerce org can remove the repo from the secret's repository access."
 	fi
 	echo
 	echo "More: $DOCS#private-consumers-onboarding"
@@ -425,9 +445,9 @@ guide() {
 	local repo=$1 branch=$2 entries=$3 sha=$4 comment=$5 lines path text call reusable='' refused='' events callers own
 	lines=$(org_downloads_lines "$repo" "$branch") || die "can't read $repo's files on $branch to look for ORG_DOWNLOADS."
 	if [[ ${repo%%/*} == woocommerce ]]; then
-		callers=$(woo_pr_ci_callers "$repo" "$branch")
+		callers=$(woo_ci_callers "$repo" "$branch")
 		if [[ -n $callers ]]; then
-			woo_guide "$callers" "$lines"
+			woo_guide "$(sed -n 's/^pr //p' <<<"$callers")" "$(sed -n 's/^cron //p' <<<"$callers")" "$lines"
 			return
 		fi
 		echo "WooCommerce plugins get their private dependencies through \`woocommerce/.github\`'s shared pull request CI, \`${WOO_PR_CI%.yml}-private-deps.yml\`, which has the jobs below built in. $repo doesn't call \`$WOO_PR_CI\` yet: move its pull request CI onto the private-deps variant if you can ($WOO_README). Otherwise, add the jobs yourself:"
