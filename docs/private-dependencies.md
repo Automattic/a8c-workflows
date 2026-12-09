@@ -111,12 +111,16 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
          # ... your tests
 
      # Keep as is, with every job that uses the files in `needs`.
-     # Deletes this run's private dependencies cache once the tests are done, whatever happened to them,
-     # and any that earlier runs left behind. Without it a cache stays until GitHub evicts it, a week after
-     # its last use. The job fails when this run's cache can't be deleted, so a leftover shows in the run.
+     # Deletes this run's private dependencies cache once the tests are done, and any that earlier runs left
+     # behind. Without it a cache stays until GitHub evicts it, a week after its last use. A pull request run
+     # (ref refs/pull/…) keeps its cache when a job that uses it failed or was cancelled, so "Re-run failed jobs"
+     # can restore it; every other run deletes it whatever happened. The job fails when this run's cache can't
+     # be deleted, so a leftover shows.
      cleanup:
        needs: [deps, test]
-       if: always() && needs.deps.outputs.cache-key != ''
+       if: >-
+         always() && needs.deps.outputs.cache-key != '' &&
+         (!startsWith(github.ref, 'refs/pull/') || !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')))
        runs-on: ubuntu-24.04
        permissions:
          actions: write
@@ -144,7 +148,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
    - Keep the files outside the workspace, under `${{ runner.temp }}`, and never upload them as an artifact or save them to another cache. Anyone who can read the repo can download an artifact.
    - The cache has no download in the UI or the API: only workflow runs in your repo can restore it. A run can restore caches saved on its own ref and on the default branch, so a cache saved by a default-branch run (`push`, `schedule`, a dispatch on trunk) is open to every branch's runs until cleanup deletes it. Keep the cleanup job.
    - Keep fork pull request workflows off for private repos (the org's Actions setting). With them on, anyone who can read the repo could fork it, and their pull request's workflow could restore caches saved on its base branch.
-   - To rerun, use **Re-run all jobs**. After cleanup, **Re-run failed jobs** finds no cache, and the links have expired anyway.
+   - When a job that uses the files fails in a pull request run, rerun it with **Re-run failed jobs** within 6 hours: the run keeps its cache for that, and the first cleanup to run in the repo after that deletes it. Rerun anything else with **Re-run all jobs**: its cache is gone.
    - Before you make a private repo public, delete its `private-dependencies-*` caches under Actions > Caches.
 
    **wp-env** mounts plugins from paths in its config, and takes absolute paths but not local ZIP files. Unzip each plugin under `$RUNNER_TEMP` and point an untracked `.wp-env.override.json` at it, so the files stay out of the workspace:
@@ -324,6 +328,7 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | The broker's answer has an unexpected shape: … release asset with no sha256 digest | The asset was uploaded before GitHub computed digests, and the workflow refuses an unverifiable file. Ask the dependency's owners to upload it again. |
 | The broker's answer has an unexpected shape: … (anything else) | Rerun. If it persists, tell this workflow's owners, with the request ID printed above the error. |
 | Downloading … failed | Re-run all jobs: links expire after a few minutes. If it keeps failing on a large config, split it. |
+| Failed to restore cache entry (in your job's restore step) | No cache has the run's key: cleanup deleted it, GitHub evicted it, or `deps` couldn't save it (see its save step's warnings). Re-run all jobs. |
 | … doesn't match the release asset's sha256 digest / its blob SHA, … isn't the archive of the commit the broker resolved, … bytes; the broker said … | The file changed in transit or on GitHub's side. Rerun. If it persists, tell the dependency's owners. |
 | … is or holds a Git LFS pointer | The dependency stores the file in Git LFS, which these links don't resolve. Its owners have to commit the file itself, or attach it to a release. |
 

@@ -482,9 +482,12 @@ deps:
   uses: $WORKFLOW_REPO/$WORKFLOW_FILE@$sha # $comment
 
 # Deletes this run's cache once the jobs that use it are done, and any that earlier runs left behind.
+# A pull request run keeps its cache when a job that uses it failed or was cancelled, so "Re-run failed jobs" can restore it.
 cleanup:
   needs: [deps, <jobs that use the files>]
-  if: always() && needs.deps.outputs.cache-key != ''
+  if: >-
+    always() && needs.deps.outputs.cache-key != '' &&
+    (!startsWith(github.ref, 'refs/pull/') || !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')))
   runs-on: ubuntu-24.04
   permissions:
     actions: write
