@@ -260,6 +260,8 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 
     Or a closing `* @woocommerce/your-team`. The last matching line wins, so these lines come last, and the broker counts only literal paths and `*` there. No user can be an owner on them: a user who owns a path can merge their own change to it with no review. GitHub ignores a team that is secret or can't write to the repo, and so does the broker.
 
+    GitHub takes code owners from a pull request's base branch, so the pull request that adds these lines doesn't need those teams' review. The broker reads `CODEOWNERS` only at the head of your default branch and can't tell whether grants already in the file were reviewed. When the lines land, the teams should read the grants file as it stands.
+
 ### All-plugins grants
 
 `woocommerce/all-plugins` holds every Marketplace extension, so its grants name plugin slugs (or release assets, such as `php-stubs.zip`), and the broker never serves an archive of it. Its grants are in its own `.github/a8c-apps.json`, like any dependency's, with two differences:
