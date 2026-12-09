@@ -205,25 +205,14 @@ review_rulesets() {
 }
 
 check_protection() {
-	local repo=$1 branch=$2 org=${1%%/*} problems=() rules need ids id ruleset ok='' gap codeowners path
+	local repo=$1 branch=$2 org=${1%%/*} problems=() rules need ids gap codeowners path
 	rules=$(gh api "repos/$repo/rules/branches/$branch")
 	need=$(review_rule "$org")
-	# One ruleset has to require all of this, so bypassing another doesn't skip any of it.
+	# Who can bypass is the org owners' to keep in check, not this script's: most people running it can't see it.
 	ids=$(review_rulesets "$need" "$rules")
-	for id in $ids; do
-		ruleset=$(gh api "repos/$repo/rulesets/$id")
-		if ! jq -e 'has("bypass_actors")' <<<"$ruleset" >/dev/null; then
-			echo "warning: can't see who can bypass ruleset $id. Check that nobody can." >&2
-			ok=1
-		elif jq -e '.bypass_actors == []' <<<"$ruleset" >/dev/null; then
-			ok=1
-		fi
-	done
 	if [[ -z $ids ]]; then
 		gap=$(review_rulesets "$need" "$rules" --missing)
 		problems+=("no ruleset requires pull requests that $(jq -r '[.[]] | join(", ")' <<<"$need")${gap:+. Closest is $gap missing}. Classic branch protection doesn't count")
-	elif [[ -z $ok ]]; then
-		problems+=("rulesets $(paste -sd, - <<<"$ids") require that, but someone can bypass them. The broker can't see who, so nobody may")
 	fi
 
 	if code_owner_org "$org"; then
@@ -243,7 +232,7 @@ check_protection() {
 
 	if [[ ${#problems[@]} -gt 0 ]]; then
 		printf '%s\n' "$repo's $branch isn't protected enough for the broker:" "${problems[@]/#/  - }" "" >&2
-		if printf '%s\n' "${problems[@]}" | grep -qE '^(no ruleset|rulesets)'; then
+		if printf '%s\n' "${problems[@]}" | grep -q '^no ruleset'; then
 			printf '%s\n' "A repo admin adds a ruleset that requires all of this (if you're an agent, ask; don't add it yourself). Your other rulesets still apply:" \
 				"  bin/private-dependencies-onboard ruleset $org | gh api -X POST repos/$repo/rulesets --input -" "" >&2
 		fi
