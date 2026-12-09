@@ -247,7 +247,7 @@ jobs:
           rm -f "$work/response.json" "$work/links.tsv"
           echo "Downloaded and verified $count files."
 
-      # Restore with the same path and actions/cache version: a cache matches only then.
+      # Restore with the same path: a cache matches only then. Any current actions/cache release restores it.
       - name: Save the files to a cache for this run
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -84,10 +84,10 @@ file_at() {
 	api "repos/$1/contents/$2?ref=$3" -q '.content | gsub("\n"; "") | @base64d' || true
 }
 
-# The last CODEOWNERS line matching a path wins. A matching line with no owners
-# leaves the path unowned. Patterns follow gitignore rules, minus negation.
-owned() {
-	jq -n --arg path "$2" --arg text "$1" '
+# The owners CODEOWNERS text ($1) gives a path ($2), space-separated, or nothing. The last line matching a
+# path wins, and a matching line with no owners leaves it unowned. Patterns follow gitignore rules, minus negation.
+owners_of() {
+	jq -rn --arg path "$2" --arg text "$1" '
 		def glob_re:
 			endswith("/") as $dir
 			| rtrimstr("/")
@@ -103,8 +103,12 @@ owned() {
 			| select(length > 0)
 			| { pattern: .[0], owners: .[1:] } ]
 		| map(select(. as $l | $path | test($l.pattern | glob_re)))
-		| (last // { owners: [] }).owners | length > 0
-	' | grep -q true
+		| (last // { owners: [] }).owners | join(" ")
+	'
+}
+
+owned() {
+	[[ -n $(owners_of "$1" "$2") ]]
 }
 
 # CODEOWNERS on a branch: its path on the first line, then its text. GitHub uses the first of these that
@@ -301,7 +305,7 @@ gap_step() {
 # What the broker still needs from each dependency, as blocking steps. It refuses a dependency unless an org
 # ruleset requires reviewed PRs on its default branch ($DOCS#grants). all-plugins also needs an org push rule on its grants file.
 dependency_steps() {
-	local dep org branch rules gap
+	local dep org branch rules gap steps
 	for dep in $(jq -r '[.[].repo] | unique[]' <<<"$1"); do
 		org=${dep%%/*}
 		if ! branch=$(api "repos/$dep" -q .default_branch) || ! rules=$(api "repos/$dep/rules/branches/$branch"); then
@@ -309,19 +313,26 @@ dependency_steps() {
 			continue
 		fi
 		rules=$(jq -c '[.[] | select(.ruleset_source_type == "Organization")]' <<<"$rules")
-		if [[ -n $(review_rulesets "$APPROVAL_RULE" "$rules") ]]; then
-			:
-		elif code_owner_org "$org" && [[ -n $(review_rulesets "$CODE_OWNER_RULE" "$rules") ]]; then
-			gap=$(codeowners_gap "$dep" "$branch")
-			[[ -z $gap ]] || gap_step "**$dep**: its owners add these CODEOWNERS lines in the pull request that adds your grant, so they land together:" "$gap"
-		elif code_owner_org "$org"; then
-			echo "- **$dep**: an owner of the $org org adds it to an org ruleset that requires pull requests with code owner review and stale approvals dismissed. Repo rulesets and classic branch protection don't count. To ask, $(contact "$org")."
+		steps=$(
+			if [[ -n $(review_rulesets "$APPROVAL_RULE" "$rules") ]]; then
+				:
+			elif code_owner_org "$org" && [[ -n $(review_rulesets "$CODE_OWNER_RULE" "$rules") ]]; then
+				gap=$(codeowners_gap "$dep" "$branch")
+				[[ -z $gap ]] || gap_step "**$dep**: its owners add these CODEOWNERS lines in the pull request that adds your grant, so they land together:" "$gap"
+			elif code_owner_org "$org"; then
+				echo "- **$dep**: an owner of the $org org adds it to an org ruleset that requires pull requests with code owner review and stale approvals dismissed. Repo rulesets and classic branch protection don't count. To ask, $(contact "$org")."
+			else
+				echo "- **$dep**: an owner of the $org org adds it to an org ruleset that requires pull requests with an approval, stale approvals dismissed and approval of the latest push. Repo rulesets and classic branch protection don't count. To ask, $(contact "$org")."
+			fi
+			[[ $dep != "$ALL_PLUGINS" ]] || jq -e 'any(.[]; .type == "file_path_restriction"
+				and (.parameters.restricted_file_paths | index(".github/a8c-apps.json")) and (.parameters.ignored_file_paths // []) == [])' <<<"$rules" >/dev/null ||
+				echo "- **$dep**: an owner of the $org org adds an org push rule that restricts \`.github/a8c-apps.json\`, with no path exceptions. To ask, $(contact "$org")."
+		)
+		if [[ -n $steps ]]; then
+			echo "$steps"
 		else
-			echo "- **$dep**: an owner of the $org org adds it to an org ruleset that requires pull requests with an approval, stale approvals dismissed and approval of the latest push. Repo rulesets and classic branch protection don't count. To ask, $(contact "$org")."
+			echo "Branch protection on $dep's $branch: OK." >&2
 		fi
-		[[ $dep != "$ALL_PLUGINS" ]] || jq -e 'any(.[]; .type == "file_path_restriction"
-			and (.parameters.restricted_file_paths | index(".github/a8c-apps.json")) and (.parameters.ignored_file_paths // []) == [])' <<<"$rules" >/dev/null ||
-			echo "- **$dep**: an owner of the $org org adds an org push rule that restricts \`.github/a8c-apps.json\`, with no path exceptions. To ask, $(contact "$org")."
 	done
 }
 
@@ -508,13 +519,15 @@ EOF
 	echo "2. In each job that uses the files, add \`needs: deps\` and this step before anything reads them:"
 	echo
 	fenced yaml <<'EOF'
-# Keep the path and this actions/cache version: the cache matches only with the ones it was saved with.
+# Keep the path: the cache matches only the path it was saved with. Any current actions/cache release restores it.
 - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with:
     key: ${{ needs.deps.outputs.cache-key }}
     path: ${{ runner.temp }}/private-dependencies
     fail-on-cache-miss: true
 EOF
+	echo
+	echo "   If \`deps\` fails, these jobs are skipped, and GitHub counts a skipped job as passing in required checks. Make sure a required check fails then, such as a last job with \`if: always()\` that fails when \`deps\` failed or was cancelled."
 	echo
 	echo "   The files land at:"
 	echo
@@ -546,7 +559,7 @@ EOF
 	echo
 	echo "   A script that skips files already in place can be fed by unzipping these files where it looks first. The broker can't replace the token for anything else, such as cloning a branch or installing private packages."
 	echo
-	echo "4. Keep \`id-token: write\` on \`deps\` only, don't pass \`secrets: inherit\`, and keep the files under \`\$RUNNER_TEMP\`, never in a path you cache or upload."
+	echo "4. Keep \`id-token: write\` on \`deps\` only, and don't pass \`secrets: inherit\`. Your own jobs' permissions are up to you: the broker doesn't check them. Keep the files, the ZIPs and anything you unpack from them, under \`\$RUNNER_TEMP\`. If a tool needs one in the workspace, use a gitignored folder. Never put them in a path you cache or upload."
 	echo
 	echo "5. Move test CI only: runs for \`push\`, \`pull_request\`, \`schedule\` and \`workflow_dispatch\`. Leave release and deploy workflows as they are, and keep the \`ORG_DOWNLOADS\` secret for them. Once nothing in the repo uses it, an org owner removes the repo from the secret's repository access."
 	echo
@@ -585,9 +598,20 @@ cc Quality Ops$([[ $2 != woocommerce ]] || echo ', @nerrad')
 EOF
 }
 
+# The owners CODEOWNERS gives a dependency's grants file on its default branch, space-separated: nothing when there's
+# no CODEOWNERS or it names no owner. Fails when either can't be read.
+grants_owners() {
+	local branch codeowners status=0
+	branch=$(api "repos/$1" -q .default_branch) || return 1
+	codeowners=$(codeowners_at "$1" "$branch") || status=$?
+	[[ $status -ne 2 ]] || return 0
+	[[ $status -eq 0 ]] || return 1
+	owners_of "$(tail -n +2 <<<"$codeowners")" "$CONFIG"
+}
+
 # What others have to do before CI can download, as numbered markdown steps that name who acts.
 blocking_steps() {
-	local consumer=$1 consumer_id=$2 visibility=$3 entries=$4 branch=$5 repos org slug line
+	local consumer=$1 consumer_id=$2 visibility=$3 entries=$4 branch=$5 repos org slug line repo owners who
 	repos=$(app_repos "$consumer" "$consumer_id" "$entries")
 	{
 		echo "- **Merge the PR that adds \`$CONFIG\`.** It changes nothing on its own. The broker reads the config only from \`$branch\`, so switch CI after it merges, in a separate PR."
@@ -601,10 +625,20 @@ blocking_steps() {
 			app_request_text "$consumer" "$org" "$slug" "$repos" | fenced
 		done
 		while IFS= read -r line; do
-			jq -r --arg all "$ALL_PLUGINS" --arg contact "$(contact "${ALL_PLUGINS%%/*}")" '"- **\(.repo)**: "
-				+ (if .repo == $all
-					then "an all-plugins admin opens a pull request that adds this grant to `privateDependencyGrants` in its `.github/a8c-apps.json`, and the `all-plugins-repo-grants` team reviews it (to ask, \($contact)):"
-					else "its owners add this grant to `privateDependencyGrants` in its `.github/a8c-apps.json`, through a pull request:" end)' <<<"$line"
+			repo=$(jq -r .repo <<<"$line")
+			if [[ $repo == "$ALL_PLUGINS" ]]; then
+				echo "- **$repo**: an all-plugins admin opens a pull request that adds this grant to \`privateDependencyGrants\` in its \`$CONFIG\`, and the \`all-plugins-repo-grants\` team reviews it (to ask, $(contact "${ALL_PLUGINS%%/*}")):"
+			else
+				# In backticks, so the PR body doesn't notify them before anyone asks.
+				if ! owners=$(grants_owners "$repo"); then
+					who=" (your access can't read its CODEOWNERS, so ask its maintainers, such as whoever merged its recent pull requests)"
+				elif [[ -n $owners ]]; then
+					who=". To ask, contact $(sed -E "s/[^ ]+/\`&\`/g; s/ /, /g" <<<"$owners"), the code owners of that file"
+				else
+					who=" (its CODEOWNERS names no owner for that file, so ask its maintainers, such as whoever merged its recent pull requests)"
+				fi
+				echo "- **$repo**: its owners add this grant to \`privateDependencyGrants\` in its \`$CONFIG\`, through a pull request$who:"
+			fi
 			echo
 			jq -c .grant <<<"$line" | fenced json
 		done < <(grants "$consumer" "$consumer_id" "$visibility" "$entries")
@@ -666,6 +700,9 @@ prepare() {
 	visibility=$(jq -r .visibility <<<"$info")
 	branch=$(jq -r .default_branch <<<"$info")
 	jq -e '.permissions.push' <<<"$info" >/dev/null || die "you need write access to $consumer."
+	if [[ -z $dry_run ]] && gh api "repos/$consumer/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
+		die "$consumer already has a $BRANCH branch, probably from an earlier run. If its PR is still open, change that PR by hand, its description too: it may show an older pin or cleanup job. Run this again with --dry-run for the current file, steps and CI guide. Otherwise delete the branch (gh api -X DELETE repos/$consumer/git/refs/heads/$BRANCH) and run this again."
+	fi
 
 	existing=$(file_at "$consumer" "$CONFIG" "$branch")
 	if [[ -n $existing ]]; then
@@ -690,8 +727,6 @@ prepare() {
 		echo "$config"
 	else
 		local base_sha config_sha url body
-		gh api "repos/$consumer/git/ref/heads/$BRANCH" >/dev/null 2>&1 &&
-			die "$consumer already has a $BRANCH branch, probably from an earlier run. If its PR is still open, change that PR by hand. Otherwise delete the branch (gh api -X DELETE repos/$consumer/git/refs/heads/$BRANCH) and run this again."
 		base_sha=$(gh api "repos/$consumer/git/ref/heads/$branch" -q .object.sha)
 		gh api "repos/$consumer/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$base_sha" >/dev/null
 		config_sha=$(api "repos/$consumer/contents/$CONFIG?ref=$branch" -q .sha || true)
@@ -717,7 +752,7 @@ $ci
 EOF
 		)
 		url=$(gh pr create -R "$consumer" --draft --base "$branch" --head "$BRANCH" --title "Get private dependencies from the broker" --body "$body")
-		echo "Opened $url"
+		echo "Opened $url. It's a draft: fill in $consumer's pull request template and labels, if it has them, before you mark it ready."
 	fi
 
 	echo
@@ -812,7 +847,7 @@ discover_files() {
 # Composer installs (composer.json at the top and in tools/*/, such as PHPStan's stubs), fetch from, with where. Only candidates: a person checks each before naming it to prepare. What the broker can't serve
 # is listed too, as feedback on what it should support.
 discover() {
-	local repo=${1:-} info branch tree files='' path line kind ref vis self refs='' skipped=() odd=() seen='' public=0 unchecked=0 sha size dir sub
+	local repo=${1:-} info branch tree files='' path line kind ref vis self refs='' skipped=() odd=() seen='' public=0 unchecked=0 sha size dir sub no_token='|'
 	[[ $# -eq 1 && $repo =~ $REPO_RE ]] || die "discover takes one repo, as owner/name."
 	info=$(repo_info "$repo")
 	repo=$(jq -r .full_name <<<"$info")
@@ -852,6 +887,8 @@ discover() {
 			continue
 		fi
 		text=$(gh api "repos/$repo/git/blobs/$sha" -q '.content | gsub("\n"; "") | @base64d' 2>/dev/null | LC_ALL=C tr -d '\000') || die "can't read $path on $branch."
+		# A workflow that never names ORG_DOWNLOADS can't hand it to anything it runs.
+		[[ ! $path =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] || grep -Eq 'ORG_DOWNLOADS|secrets\[' <<<"$text" || no_token+="$path|"
 		refs+=$(repo_refs <<<"$text" | awk -F '\t' -v p="$path" '$3 != "" { print $1 "\t" p ":" $2 "\t" $3 }')$'\n'
 	done <<<"$files"
 
@@ -859,11 +896,15 @@ discover() {
 	# The repo itself, also as the names Actions gives it at run time.
 	refs=$(awk -F '\t' -v self="$self" 'NF == 3 { r = tolower($3) } NF == 3 && r != self && r != "${{github.repository}}" && r != "$github_repository" && r != "${github_repository}"' <<<"$refs" |
 		sort -t $'\t' -k3,3 -k1,1 -k2,2 -u)
-	local downloads='' packages='' others='' runtime='' error
+	local downloads='' packages='' others='' runtime='' elsewhere='' error lines
 	while IFS=$'\t' read -r kind where ref; do
 		[[ -n $ref ]] || continue
 		if [[ $ref == *'$'* ]]; then
-			runtime+="  $ref  $where ($kind)"$'\n'
+			if [[ $no_token == *"|${where%:*}|"* ]]; then
+				elsewhere+="$ref"$'\t'"$where ($kind)"$'\n'
+			else
+				runtime+="  $ref  $where ($kind)"$'\n'
+			fi
 			continue
 		fi
 		if [[ $seen != *"|$ref="* ]]; then
@@ -884,7 +925,9 @@ discover() {
 			public=$((public + 1))
 			continue
 		fi
-		if [[ $kind == download ]] || [[ $kind == 'plugin package' && $(tr '[:upper:]' '[:lower:]' <<<"$ref") == "$ALL_PLUGINS" ]]; then
+		if [[ $no_token == *"|${where%:*}|"* ]]; then
+			elsewhere+="$ref ($vis)"$'\t'"$where ($kind)"$'\n'
+		elif [[ $kind == download ]] || [[ $kind == 'plugin package' && $(tr '[:upper:]' '[:lower:]' <<<"$ref") == "$ALL_PLUGINS" ]]; then
 			downloads+="$ref ($vis)"$'\t'"$where"$'\n'
 		elif [[ $kind == 'Composer package' ]]; then
 			packages+="$ref ($vis)"$'\t'"$where"$'\n'
@@ -919,6 +962,24 @@ discover() {
 		echo "Checkouts, clones, file reads and branch archives the broker can't replace: it serves release assets, tag"
 		echo "archives and all-plugins packages only. Report them ($DOCS#reporting-a-problem), so we know what it should support:"
 		group "$others"
+	fi
+	if [[ -n $elsewhere ]]; then
+		echo
+		echo "In workflows that don't use ORG_DOWNLOADS: they use another token, or none. Release and deploy workflows stay as"
+		echo "they are. Check the rest: if test CI needs what one fetches, see whether the broker serves it another way, such"
+		echo "as a plugin package from $ALL_PLUGINS or a release asset, and name that to prepare:"
+		group "$elsewhere"
+	fi
+	if lines=$(org_downloads_lines "$repo" "$branch"); then
+		if [[ -n $lines ]]; then
+			echo
+			echo "Lines that use ORG_DOWNLOADS, which prepare lists too. One that hands it to a script or tool outside the files"
+			echo "read here, such as one in tests/, fetches something not listed above: read what it fetches yourself."
+			indent 2 <<<"$lines"
+		fi
+	else
+		echo
+		echo "Couldn't read $repo's files to list the lines that use ORG_DOWNLOADS. Run discover again."
 	fi
 	if [[ ${#skipped[@]} -gt 0 ]]; then
 		echo
