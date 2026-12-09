@@ -170,11 +170,11 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin \
 
 Run it with `--dry-run` first. `prepare` looks up each repo ID, then:
 
-1. **Checks your default branch's protection,** and stops if any of these is missing. A repo or org ruleset counts; classic branch protection doesn't.
+1. **Checks your default branch's protection,** and warns if any of these is missing. The broker doesn't need it to serve your repo, but it keeps your config and workflows reviewed. A repo or org ruleset counts; classic branch protection doesn't.
    - One ruleset that requires pull requests. In the woocommerce org: with code owner review and stale approvals dismissed. Elsewhere: with at least one approval, stale approvals dismissed, approval of the latest push and code owner review. The message lists what the closest ruleset lacks.
    - In the woocommerce org, `CODEOWNERS` ends with lines that give `.github/a8c-apps.json`, the `CODEOWNERS` file itself and `.github/workflows/` only to woocommerce teams, as [Grants](#grants) describes for dependencies. Elsewhere, it gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
 
-   `bin/private-dependencies-onboard ruleset <owner>` prints a ruleset for a repo of that org that covers the first, with no bypass actors. Who can bypass a ruleset is for org owners to keep in check; the script doesn't check it. When the check fails, the script prints the command a repo admin runs to add it, and the `CODEOWNERS` lines to add through a PR.
+   When no ruleset does, an owner of your org adds the repo to an org ruleset that requires this; don't add one yourself. Who can bypass a ruleset is for org owners to keep in check; the script doesn't check it. Change `CODEOWNERS` through a PR.
    For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
 2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. `--dry-run` prints the file instead. The branch is always `add/private-dependencies`: if an earlier run left one, the script stops and says how to recover.
 3. **Prints what others have to do before CI can download,** in the PR too, each with who does it: merging this PR, the app request to post, each dependency's grant, and each dependency the broker would refuse for its protection.

@@ -19,22 +19,19 @@ Usage:
   bin/private-dependencies-onboard prepare <owner/repo> [--dry-run] [--workflow-sha <sha>] <dependency>...
   bin/private-dependencies-onboard request-app <owner/repo>
   bin/private-dependencies-onboard guide <owner/repo> [--workflow-sha <sha>]
-  bin/private-dependencies-onboard ruleset [<owner>]
 
 <dependency> is one of:
   --release <owner/repo> <tag|latest> <asset>   a release asset
   --archive <owner/repo> <tag>                  a tag's source archive
   --slugs woocommerce/all-plugins <slug,...>    plugin packages
 
-prepare      Checks the repo's default branch protection, opens a draft PR that adds
+prepare      Warns about gaps in the repo's default branch protection, opens a draft PR that adds
              .github/a8c-apps.json, and prints what others have to do before CI can
              download (the app, the grants, the dependencies' protection) and how to use
              the files in CI. --dry-run prints the file without opening the PR.
 request-app  Prints the request to add the broker's GitHub App to the repo and its
              dependencies.
 guide        Prints how to use the files in CI, from the repo's config.
-ruleset      Prints a default branch ruleset that passes prepare's protection check for a
-             repo of <owner>. Nobody can bypass it.
 EOF
 }
 
@@ -230,16 +227,17 @@ check_protection() {
 		fi
 	fi
 
+	# The broker doesn't need this to serve the repo, so it only warns. It does keep the config and workflows reviewed.
 	if [[ ${#problems[@]} -gt 0 ]]; then
-		printf '%s\n' "$repo's $branch isn't protected enough for the broker:" "${problems[@]/#/  - }" "" >&2
+		printf '%s\n' "warning: $repo's $branch doesn't keep its config and workflows reviewed. CI can still download, but fix these:" "${problems[@]/#/  - }" >&2
 		if printf '%s\n' "${problems[@]}" | grep -q '^no ruleset'; then
-			printf '%s\n' "A repo admin adds a ruleset that requires all of this (if you're an agent, ask; don't add it yourself). Your other rulesets still apply:" \
-				"  bin/private-dependencies-onboard ruleset $org | gh api -X POST repos/$repo/rulesets --input -" "" >&2
+			echo "  An owner of the $org org adds $repo to an org ruleset that requires this. If you're an agent, ask; don't add a ruleset yourself. To ask, $(contact "$org")." >&2
 		fi
 		if printf '%s\n' "${problems[@]}" | grep -qi codeowners; then
-			printf '%s\n' "Change CODEOWNERS through a pull request, as above. Its current code owners review it." "" >&2
+			echo "  Change CODEOWNERS through a pull request, as above. Its current code owners review it." >&2
 		fi
-		die "fix these first ($DOCS#onboarding-with-the-script)."
+		echo "  More: $DOCS#onboarding-with-the-script" >&2
+		return
 	fi
 	echo "Branch protection on $repo's $branch: OK."
 }
@@ -265,36 +263,6 @@ check_public() {
 	[[ ${#targets[@]} -eq 0 ]] ||
 		printf '%s
 ' "warning: outsiders can trigger these, and they can restore $branch's caches. Make sure none runs code from a pull request or a comment, on $branch or any other branch:" "${targets[@]/#/  }" >&2
-}
-
-# A default branch ruleset that passes check_protection for a repo of $1. Nobody can bypass it.
-ruleset() {
-	local org=''
-	while [[ $# -gt 0 ]]; do
-		case "$1" in
-		-*) die "unknown argument: $1 (see --help)" ;;
-		*) org=$1 ;;
-		esac
-		shift
-	done
-	jq -n --argjson need "$(review_rule "$org")" '{
-		name: "Default branch: pull requests only",
-		target: "branch",
-		enforcement: "active",
-		conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
-		bypass_actors: [],
-		rules: [
-			{ type: "deletion" },
-			{ type: "non_fast_forward" },
-			{ type: "pull_request", parameters: ({
-				required_approving_review_count: 0,
-				dismiss_stale_reviews_on_push: false,
-				require_code_owner_review: false,
-				require_last_push_approval: false,
-				required_review_thread_resolution: false
-			} + ($need | with_entries(.value = (if .key == "required_approving_review_count" then 1 else true end)))) }
-		]
-	}'
 }
 
 # Prints "<sha> <comment>" for the download workflow: the latest release, or trunk's head before the first one.
@@ -360,8 +328,14 @@ org_downloads_lines() {
 		gh api "repos/$repo/git/trees/$branch?recursive=1" \
 			-q '.tree[] | select(.type == "blob" and (.path | test("^\\.github/(workflows|actions)/.*\\.ya?ml$"))) | .path'
 	} | sort -u | while IFS= read -r path; do
-		# A file it can't read fails the scan: "nothing mentions it" would be wrong.
-		text=$(api "repos/$repo/contents/$path?ref=$branch" -q '.content | gsub("\n"; "") | @base64d') || exit 1
+		[[ -n $path ]] || continue
+		# A file it can't read fails the scan: "nothing mentions it" would be wrong. Search can list a file
+		# that's since gone (404).
+		text=$(gh api "repos/$repo/contents/$path?ref=$branch" 2>/dev/null) || {
+			jq -e '.status == "404"' <<<"$text" >/dev/null 2>&1 && continue
+			exit 1
+		}
+		text=$(jq -r '.content | gsub("\n"; "") | @base64d' <<<"$text") || exit 1
 		grep -n ORG_DOWNLOADS <<<"$text" | awk -v p="$path" '{ print p ":" $0 }' || true
 	done
 }
@@ -806,7 +780,6 @@ case "${1:-}" in
 prepare) shift && prepare "$@" ;;
 request-app) shift && request_app "$@" ;;
 guide) shift && guide_command "$@" ;;
-ruleset) shift && ruleset "$@" ;;
 -h | --help | help) usage ;;
 *) usage >&2 && exit 1 ;;
 esac
