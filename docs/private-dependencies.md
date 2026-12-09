@@ -126,13 +126,15 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
              GH_TOKEN: ${{ github.token }}
              KEY: ${{ needs.deps.outputs.cache-key }}
            run: |
-             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
+             deleted=0
+             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" || deleted=$?
              # Older than 6 hours: longer than any run needs its cache.
              gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json key,createdAt \
                --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
                while read -r old; do
                  gh cache delete "$old" --repo "$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache $old."
                done || echo "::warning::Couldn't list old caches to delete."
+             exit "$deleted"
    ```
 
    - If the jobs that use the files have an `if:`, give `deps` the same one, so runs that use no files don't call the broker.

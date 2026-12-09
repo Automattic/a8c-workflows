@@ -136,7 +136,7 @@ teams_own() {
 					| (if $anchored then $s[:$n] | join("/") else $s[$n - 1] end) as $c
 					| $name != "" and $name == $c and ($isdir or $n < ($s | length) or ($p | endswith("/") | not)))));
 		[$text | split("\n") | to_entries[] | { n: (.key + 1), l: (.value | rtrimstr("\r")) }
-			| select((.l | test("^[ \t\n\r\u0000\u000b]*$")) or (.l | startswith("#")) | not)]
+			| select((.l | test("^[ \t\n\r\u000b]*$")) or (.l | startswith("#")) | not)]
 		| reverse
 		| reduce .[] as $x ({ done: false, pats: [] };
 			if .done then .
@@ -170,7 +170,7 @@ codeowners_gap() {
 		path=$(head -1 <<<"$out")
 		# Like the broker: errors it can't read, or can't place on a line of this file, fail the check.
 		errors=$(api "repos/$repo/codeowners/errors?ref=$ref" | jq -c --arg path "$path" '.errors
-			| if type == "array" and all(.[]; .path == $path and (.line | type) == "number") then map(.line) else null end') || errors=null
+			| if type == "array" and all(.[]; .path == $path and (.line | type) == "number" and .line == (.line | floor)) then map(.line) else null end') || errors=null
 		if [[ $errors == null ]]; then
 			echo "GitHub's CODEOWNERS errors for $path on \`$ref\` can't be read or placed. Check them in the file's view on GitHub and try again."
 			return
@@ -371,13 +371,15 @@ dependency_steps() {
 # Files in the repo that mention ORG_DOWNLOADS, as path:line: text. Code search misses unindexed
 # repos, so workflows and actions are also read directly.
 org_downloads_lines() {
-	local repo=$1 branch=$2 path
+	local repo=$1 branch=$2 path text
 	{
 		api -X GET search/code -f q="ORG_DOWNLOADS repo:$repo" -q '.items[].path' || true
 		gh api "repos/$repo/git/trees/$branch?recursive=1" \
 			-q '.tree[] | select(.type == "blob" and (.path | test("^\\.github/(workflows|actions)/.*\\.ya?ml$"))) | .path'
 	} | sort -u | while IFS= read -r path; do
-		file_at "$repo" "$path" "$branch" | grep -n ORG_DOWNLOADS | sed "s|^|$path:|" || true
+		# A file it can't read fails the scan: "nothing mentions it" would be wrong.
+		text=$(api "repos/$repo/contents/$path?ref=$branch" -q '.content | gsub("\n"; "") | @base64d') || exit 1
+		grep -n ORG_DOWNLOADS <<<"$text" | awk -v p="$path" '{ print p ":" $0 }' || true
 	done
 }
 
@@ -509,13 +511,15 @@ cleanup:
         GH_TOKEN: \${{ github.token }}
         KEY: \${{ needs.deps.outputs.cache-key }}
       run: |
-        gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY"
+        deleted=0
+        gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY" || deleted=\$?
         # Older than 6 hours: longer than any run needs its cache.
         gh cache list --repo "\$GITHUB_REPOSITORY" --key "\${KEY%-*-*}-" --limit 100 --json key,createdAt \\
           --jq '.[] | select((.createdAt | sub("\\\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
           while read -r old; do
             gh cache delete "\$old" --repo "\$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache \$old."
           done || echo "::warning::Couldn't list old caches to delete."
+        exit "\$deleted"
 EOF
 	echo
 	echo "2. In each job that uses the files, add \`needs: deps\` and this step before anything reads them:"
