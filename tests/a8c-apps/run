@@ -4,11 +4,13 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 failed=0
+# expect_refused <label> <args...>: the label is the file name the messages must start with.
 expect_refused() {
-	local out
-	out=$(bin/validate-a8c-apps "$1" 2>&1)
-	if [[ $? != 1 ]] || grep -qv "^$1: " <<<"$out"; then
-		printf 'FAIL: %s should be refused with a message, got:\n%s\n' "$1" "$out"
+	local label=$1 out
+	shift
+	out=$(bin/validate-a8c-apps "$@" 2>&1)
+	if [[ $? != 1 ]] || grep -qv "^$label: " <<<"$out"; then
+		printf 'FAIL: %s should be refused with a message, got:\n%s\n' "$*" "$out"
 		failed=1
 	fi
 }
@@ -16,10 +18,17 @@ for f in tests/a8c-apps/valid/*.json; do
 	bin/validate-a8c-apps "$f" >/dev/null || { echo "FAIL: $f should pass"; failed=1; }
 done
 for f in tests/a8c-apps/invalid/*.json; do
-	expect_refused "$f"
+	expect_refused "$f" "$f"
 done
-big=$(mktemp)
-python3 -c 'import json; print(json.dumps({"otherTool": "x" * 65536}))' >"$big"
-expect_refused "$big"
-rm -f "$big"
+bin/validate-a8c-apps --require privateDependencyGrants tests/a8c-apps/valid/grants.json >/dev/null || { echo "FAIL: grants.json has privateDependencyGrants"; failed=1; }
+expect_refused tests/a8c-apps/valid/consumer.json --require privateDependencyGrants tests/a8c-apps/valid/consumer.json
+
+tmp=$(mktemp -d)
+python3 -c 'import json; print(json.dumps({"otherTool": "x" * 65536}))' >"$tmp/big.json"
+[[ $(wc -c <"$tmp/big.json") -gt 65536 ]] || { echo "FAIL: couldn't make the oversize fixture"; failed=1; }
+expect_refused "$tmp/big.json" "$tmp/big.json"
+ln -s "$PWD/tests/a8c-apps/valid/grants.json" "$tmp/link.json"
+expect_refused "$tmp/link.json" "$tmp/link.json"
+rm -f "$tmp/big.json" "$tmp/link.json"
+rmdir "$tmp"
 exit "$failed"

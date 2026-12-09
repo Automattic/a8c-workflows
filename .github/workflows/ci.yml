@@ -71,3 +71,4 @@ jobs:
         uses: ./actions/validate-a8c-apps # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/; ./ is this commit here
         with:
           file: tests/a8c-apps/valid/grants.json
+          require: privateDependencyGrants

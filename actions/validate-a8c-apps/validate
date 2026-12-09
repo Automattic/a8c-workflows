@@ -1,10 +1,37 @@
 #!/usr/bin/env bash
 # Checks a .github/a8c-apps.json the way the private dependencies broker reads it: the rules a schema can't express,
-# then the schema. Needs this folder's node_modules (npm ci --ignore-scripts). Usage: validate [file]
+# then the schema. Needs this folder's node_modules (npm ci --ignore-scripts).
+# Usage: validate [--require <key>] [--committed] [file]
+#   --require   fail when the file lacks this key: privateDependencyGrants in a repo that grants
+#   --committed check the file as committed at HEAD, as the broker reads it, rather than the working tree
 set -euo pipefail
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-file=${1:-.github/a8c-apps.json}
-[[ -f $file ]] || { echo "$file: not found" >&2; exit 1; }
-python3 -I "$here/strict-json.py" "$file" || exit 1
-node "$here/validate-schema.mjs" "$here/../../schemas/a8c-apps.schema.json" "$file"
+here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+require='' committed='' file=.github/a8c-apps.json
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--require) require=${2:?--require takes a key} && shift 2 ;;
+	--committed) committed=1 && shift ;;
+	*) file=$1 && shift ;;
+	esac
+done
+fail() {
+	echo "$file: $*"
+	exit 1
+}
+src=$file
+if [[ -n $committed ]]; then
+	# The broker reads the blob, not a checkout: .gitattributes can re-encode a checkout, and a symlink there could
+	# point anywhere on the runner.
+	mode=$(git ls-tree HEAD -- "$file" | cut -d ' ' -f 1)
+	[[ -n $mode ]] || fail "not committed at HEAD"
+	[[ $mode == 100644 || $mode == 100755 ]] || fail "not a regular file (a symlink?): the broker reads only a regular file"
+	src=$(mktemp)
+	trap 'rm -f "$src"' EXIT
+	git cat-file blob "HEAD:./$file" >"$src"
+else
+	[[ ! -L $file ]] || fail "a symlink: the broker reads only a regular file"
+	[[ -f $file ]] || fail "not found"
+fi
+python3 -I "$here/strict-json.py" ${require:+--require "$require"} --name "$file" "$src" || exit 1
+node "$here/validate-schema.mjs" "$here/../../schemas/a8c-apps.schema.json" "$src" "$file"
 echo "$file: OK"

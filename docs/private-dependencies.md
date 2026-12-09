@@ -273,7 +273,7 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 
 ## Checking `.github/a8c-apps.json`
 
-The [`validate-a8c-apps`](../actions/validate-a8c-apps/action.yml) action checks the file the way the broker reads it: against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json), and for what the schema can't express. That's a key repeated in one object (also when one is written with `\u` escapes), an ID written with a decimal point or exponent, a file over 64 KB, and nesting deeper than the broker reads. It needs no token and installs its validator from a lockfile, with install scripts off.
+The [`validate-a8c-apps`](../actions/validate-a8c-apps/action.yml) action checks the file the way the broker reads it: against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json), and for what the schema can't express. That's a key repeated in one object, an ID written with a decimal point or exponent, a file over 64 KB, and nesting deeper than the broker reads. It also refuses escapes the broker reads but a reviewer can miss: a key written with any escape, and `\u` escapes anywhere. Write the file as plain UTF-8. It checks the file as committed, and refuses a symlink. It needs no token and installs its validator from a lockfile, with install scripts off.
 
 Required in a repo that grants, suggested in a consumer. Run it on every pull request, without a `paths:` filter: a required check that a filter skips never reports, and the PR can't merge.
 
@@ -290,11 +290,15 @@ jobs:
           sparse-checkout: .github/a8c-apps.json
           sparse-checkout-cone-mode: false
       - uses: Automattic/a8c-workflows/actions/validate-a8c-apps@<sha> # <release tag>
+        with:
+          require: privateDependencyGrants
 ```
+
+In a repo that grants, keep `require: privateDependencyGrants`: without it, a file that lost its grants list passes, and the broker then refuses every consumer. In a consumer, leave `with:` out.
 
 Pin it like the download workflow: the full SHA of a release tag, with the tag in a comment. The action checks against the schema of the same commit.
 
-Locally: `bin/validate-a8c-apps [file]` from a clone of this repo. It needs Node and Python 3.
+Locally: `bin/validate-a8c-apps [--require <key>] [file]` from a clone of this repo. It needs Node and Python 3.
 
 ## Looking up a repo ID
 
