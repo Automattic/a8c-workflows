@@ -19,7 +19,7 @@ Usage:
   bin/private-dependencies-onboard prepare <owner/repo> [--dry-run] [--workflow-sha <sha>] <dependency>...
   bin/private-dependencies-onboard request-app <owner/repo>
   bin/private-dependencies-onboard guide <owner/repo> [--workflow-sha <sha>]
-  bin/private-dependencies-onboard ruleset [<owner>] [--admin-bypass]
+  bin/private-dependencies-onboard ruleset [<owner>]
 
 <dependency> is one of:
   --release <owner/repo> <tag|latest> <asset>   a release asset
@@ -34,7 +34,7 @@ request-app  Prints the request to add the broker's GitHub App to the repo and i
              dependencies.
 guide        Prints how to use the files in CI, from the repo's config.
 ruleset      Prints a default branch ruleset that passes prepare's protection check for a
-             repo of <owner>. --admin-bypass lets org and repo admins bypass it through PRs.
+             repo of <owner>. Nobody can bypass it.
 EOF
 }
 
@@ -213,9 +213,9 @@ check_protection() {
 	for id in $ids; do
 		ruleset=$(gh api "repos/$repo/rulesets/$id")
 		if ! jq -e 'has("bypass_actors")' <<<"$ruleset" >/dev/null; then
-			echo "warning: can't see who can bypass ruleset $id. Check it allows only org and repo admins, for pull requests only." >&2
+			echo "warning: can't see who can bypass ruleset $id. Check that nobody can." >&2
 			ok=1
-		elif jq -e 'all(.bypass_actors[]; (.actor_type == "OrganizationAdmin" or (.actor_type == "RepositoryRole" and .actor_id == 5)) and .bypass_mode == "pull_request")' <<<"$ruleset" >/dev/null; then
+		elif jq -e '.bypass_actors == []' <<<"$ruleset" >/dev/null; then
 			ok=1
 		fi
 	done
@@ -223,7 +223,7 @@ check_protection() {
 		gap=$(review_rulesets "$need" "$rules" --missing)
 		problems+=("no ruleset requires pull requests that $(jq -r '[.[]] | join(", ")' <<<"$need")${gap:+. Closest is $gap missing}. Classic branch protection doesn't count")
 	elif [[ -z $ok ]]; then
-		problems+=("rulesets $(paste -sd, - <<<"$ids") require that, but let someone other than org and repo admins bypass them, or bypass them outside pull requests")
+		problems+=("rulesets $(paste -sd, - <<<"$ids") require that, but someone can bypass them. The broker can't see who, so nobody may")
 	fi
 
 	if code_owner_org "$org"; then
@@ -245,8 +245,7 @@ check_protection() {
 		printf '%s\n' "$repo's $branch isn't protected enough for the broker:" "${problems[@]/#/  - }" "" >&2
 		if printf '%s\n' "${problems[@]}" | grep -qE '^(no ruleset|rulesets)'; then
 			printf '%s\n' "A repo admin adds a ruleset that requires all of this (if you're an agent, ask; don't add it yourself). Your other rulesets still apply:" \
-				"  bin/private-dependencies-onboard ruleset $org | gh api -X POST repos/$repo/rulesets --input -" \
-				"Add --admin-bypass to let org and repo admins bypass it through pull requests." "" >&2
+				"  bin/private-dependencies-onboard ruleset $org | gh api -X POST repos/$repo/rulesets --input -" "" >&2
 		fi
 		if printf '%s\n' "${problems[@]}" | grep -qi codeowners; then
 			printf '%s\n' "Change CODEOWNERS through a pull request, as above. Its current code owners review it." "" >&2
@@ -279,27 +278,22 @@ check_public() {
 ' "warning: outsiders can trigger these, and they can restore $branch's caches. Make sure none runs code from a pull request or a comment, on $branch or any other branch:" "${targets[@]/#/  }" >&2
 }
 
-# A default branch ruleset that passes check_protection for a repo of $1. Nobody can bypass it, unless
-# --admin-bypass lets org and repo admins through pull requests.
+# A default branch ruleset that passes check_protection for a repo of $1. Nobody can bypass it.
 ruleset() {
-	local org='' bypass=false
+	local org=''
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
-		--admin-bypass) bypass=true ;;
 		-*) die "unknown argument: $1 (see --help)" ;;
 		*) org=$1 ;;
 		esac
 		shift
 	done
-	jq -n --argjson need "$(review_rule "$org")" --argjson bypass "$bypass" '{
+	jq -n --argjson need "$(review_rule "$org")" '{
 		name: "Default branch: pull requests only",
 		target: "branch",
 		enforcement: "active",
 		conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
-		bypass_actors: (if $bypass then [
-			{ actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "pull_request" },
-			{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "pull_request" }
-		] else [] end),
+		bypass_actors: [],
 		rules: [
 			{ type: "deletion" },
 			{ type: "non_fast_forward" },
@@ -656,6 +650,7 @@ prepare() {
 			archive)
 				tag=${3:-}
 				[[ -n $tag && $tag != latest ]] || die "--archive takes owner/name and a tag (not latest)."
+				[[ $name != "$ALL_PLUGINS" ]] || die "the broker never serves an archive of $ALL_PLUGINS. Use --slugs or --release."
 				entries=$(jq -c --arg r "$name" --argjson i "$id" --arg t "$tag" '. + [{ repo: $r, repoId: $i, archive: $t }]' <<<"$entries")
 				shift 3
 				;;
