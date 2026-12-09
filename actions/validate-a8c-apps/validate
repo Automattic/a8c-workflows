@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Checks a .github/a8c-apps.json the way the private dependencies broker reads it: the rules a schema can't express,
+# then the schema. Needs this folder's node_modules (npm ci --ignore-scripts). Usage: validate [file]
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+file=${1:-.github/a8c-apps.json}
+[[ -f $file ]] || { echo "$file: not found" >&2; exit 1; }
+python3 -I "$here/strict-json.py" "$file" || exit 1
+node "$here/validate-schema.mjs" "$here/../../schemas/a8c-apps.schema.json" "$file"
+echo "$file: OK"

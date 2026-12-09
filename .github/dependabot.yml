@@ -13,3 +13,11 @@ updates:
       github-actions:
         patterns:
           - '*'
+  # The schema validator the validate-a8c-apps action installs from its lockfile.
+  - package-ecosystem: npm
+    directory: /actions/validate-a8c-apps
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5

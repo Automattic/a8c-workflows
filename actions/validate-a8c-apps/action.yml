@@ -1,0 +1,25 @@
+# Checks .github/a8c-apps.json the way the private dependencies broker reads it, against the schema of the same
+# commit as this action. A malformed file voids every entry and grant in it, so dependency repos run this on every
+# pull request. Needs no token: run it after checking out the file, in a job with only `contents: read`.
+# Docs: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/private-dependencies.md#checking-githuba8c-appsjson
+name: Validate .github/a8c-apps.json
+description: Check .github/a8c-apps.json against the private dependencies broker's schema and parsing rules.
+
+inputs:
+  file:
+    description: Path of the file to check, in the checkout.
+    required: false
+    default: .github/a8c-apps.json
+
+runs:
+  using: composite
+  steps:
+    - name: Install the validator
+      shell: bash
+      run: npm ci --ignore-scripts --no-audit --no-fund --loglevel=error --prefix "$GITHUB_ACTION_PATH"
+
+    - name: Check the file
+      shell: bash
+      env:
+        FILE: ${{ inputs.file }}
+      run: '"$GITHUB_ACTION_PATH/validate" "$FILE"'

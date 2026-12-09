@@ -64,7 +64,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
    | Tag archive | `archive`: a tag name (not `latest`) | GitHub's source ZIP of the commit the tag points at. Its commit is checked. |
    | Plugin package | `slugs`: plugin slugs, only for `woocommerce/all-plugins` | `product-packages/<slug>/<slug>.zip` for each slug. Its Git blob SHA is checked. |
 
-   At most 20 entries and 20 slugs per entry. Keep the list short: tag archives and plugin packages must be downloaded within 5 minutes of the request, and the workflow fetches files one after another. The broker refuses any key it doesn't know, so check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json). Run the validator from your repo's lockfile (for example `ajv-cli` 5 as a dev dependency: `ajv validate --spec=draft2020 -s a8c-apps.schema.json -d .github/a8c-apps.json`), in a job with `permissions: {}` and no secrets.
+   At most 20 entries and 20 slugs per entry. Keep the list short: tag archives and plugin packages must be downloaded within 5 minutes of the request, and the workflow fetches files one after another. The broker refuses any key it doesn't know: [check the file](#checking-githuba8c-appsjson) before it merges.
 
    Optional: `downloadWorkflows` replaces the list of workflows allowed to download for your repo. You don't need it to use this workflow. A path in your own repo counts only while an org ruleset requires reviewed PRs on your default branch. That protects the config, not the workflow: the version of that workflow file on any branch or pull request can download, so anyone who can push a branch can run their own code with the files.
 
@@ -247,7 +247,7 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 **Before you approve a grant:**
 
 - **A grant is read access.** Anyone who can make the consumer's CI run, and any code that runs in its test jobs, gets the granted files on every run. Copies can't be revoked.
-- **One malformed grant breaks every grant in the file.** The broker then refuses all consumers alike. Check the file against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json) in your CI.
+- **One malformed grant breaks every grant in the file.** The broker then refuses all consumers alike. [Check the file](#checking-githuba8c-appsjson) on every pull request, and make the check required.
 - **Public consumers expose what you grant to every job they run.** Be especially careful with stubs: granting a stubs package to a public consumer exposes vendors' API signatures to its test jobs, and through them to any code those jobs run. Don't grant stubs to a public consumer unless every vendor whose API is in them has agreed.
 - **Your default branch must be protected by an org ruleset.** The broker checks this on every request and serves nothing from a repo without it. A repo ruleset doesn't count, because a repo admin controls it. The ruleset requires pull requests, and either:
   - at least one approval, stale approvals dismissed and approval of the most recent push; or
@@ -270,6 +270,31 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 - **Only the `all-plugins-repo-grants` team can change the file.** The Marketplace build server pushes packages straight to `master` and bypasses its review rule, so an org push rule keeps everyone else, the build server included, from pushing any change to the grants file. Ask that team for a grant. Their PR still needs an approval from someone else.
 - **The broker checks for that push rule,** and for `master` as the default branch, on every request. Without them it serves nothing from all-plugins.
 - **The push rule stops new commits to the file, not merges of existing ones.** A grants commit the team pushed but nobody approved, such as an open or abandoned grants PR's branch, can still be merged by any writer with someone's approval. Approve a PR that changes `.github/a8c-apps.json` only if the team asked for it, and delete grants branches that won't merge.
+
+## Checking `.github/a8c-apps.json`
+
+The [`validate-a8c-apps`](../actions/validate-a8c-apps/action.yml) action checks the file the way the broker reads it: against [`schemas/a8c-apps.schema.json`](../schemas/a8c-apps.schema.json), and for what the schema can't express. That's a key repeated in one object (also when one is written with `\u` escapes), an ID written with a decimal point or exponent, a file over 64 KB, and nesting deeper than the broker reads. It needs no token and installs its validator from a lockfile, with install scripts off.
+
+Required in a repo that grants, suggested in a consumer. Run it on every pull request, without a `paths:` filter: a required check that a filter skips never reports, and the PR can't merge.
+
+```yaml
+jobs:
+  a8c-apps:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/a8c-apps.json
+          sparse-checkout-cone-mode: false
+      - uses: Automattic/a8c-workflows/actions/validate-a8c-apps@<sha> # <release tag>
+```
+
+Pin it like the download workflow: the full SHA of a release tag, with the tag in a comment. The action checks against the schema of the same commit.
+
+Locally: `bin/validate-a8c-apps [file]` from a clone of this repo. It needs Node and Python 3.
 
 ## Looking up a repo ID
 

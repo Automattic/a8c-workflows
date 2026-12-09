@@ -1,0 +1,9 @@
+{
+  "name": "validate-a8c-apps",
+  "private": true,
+  "description": "Pins the schema validator the validate-a8c-apps action installs with npm ci --ignore-scripts.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "ajv": "8.20.0"
+  }
+}

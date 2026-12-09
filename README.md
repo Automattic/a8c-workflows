@@ -10,6 +10,12 @@ This repo is public so that any Automattic repo can call its workflows, whatever
 | -- | -- | -- |
 | [`private-dependencies.yml`](.github/workflows/private-dependencies.yml) | Downloads a repo's granted private dependencies through the private dependencies broker on WordPress.com, without a stored token, and hands them to later jobs of the same run in an Actions cache. | [docs/private-dependencies.md](docs/private-dependencies.md) |
 
+## Actions
+
+| Action | What it does | Docs |
+| -- | -- | -- |
+| [`validate-a8c-apps`](actions/validate-a8c-apps/action.yml) | Checks a repo's `.github/a8c-apps.json` the way the private dependencies broker reads it. | [docs/private-dependencies.md](docs/private-dependencies.md#checking-githuba8c-appsjson) |
+
 Schemas for config files these workflows read are in [`schemas/`](schemas/).
 
 ## Rules for every workflow

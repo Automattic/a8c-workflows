@@ -1,0 +1,9 @@
+{
+  "privateDependencies": [
+    { "repo": "woocommerce/woocommerce-subscriptions", "repoId": 26464498, "release": "latest", "asset": "woocommerce-subscriptions.zip" },
+    { "repo": "woocommerce/some-library", "repoId": 1, "archive": "v1.2.3" },
+    { "repo": "woocommerce/all-plugins", "repoId": 66269258, "slugs": ["woocommerce-memberships"] }
+  ],
+  "downloadWorkflows": ["woocommerce/.github/.github/workflows/plugin-pr-ci-private-deps.yml"],
+  "otherTool": { "threshold": 1.5 }
+}

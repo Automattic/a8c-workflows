@@ -1,0 +1,7 @@
+{
+  "privateDependencyGrants": [
+    { "consumer": "woocommerce/a", "consumerId": 1, "release": { "assets": ["a.zip"] } },
+    { "consumer": "woocommerce/b", "consumerId": 9223372036854775807, "visibility": "public", "archive": true },
+    { "consumer": "woocommerce/c", "consumerId": 3, "visibility": "internal", "slugs": ["woocommerce-bookings"] }
+  ]
+}
