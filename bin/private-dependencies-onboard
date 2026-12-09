@@ -493,9 +493,12 @@ deps:
   uses: $WORKFLOW_REPO/$WORKFLOW_FILE@$sha # $comment
 
 # Deletes this run's cache once the jobs that use it are done, and any that earlier runs left behind.
+# A pull request run keeps its cache when a job that uses it failed or was cancelled, so "Re-run failed jobs" can restore it.
 cleanup:
   needs: [deps, <jobs that use the files>]
-  if: always() && needs.deps.outputs.cache-key != ''
+  if: >-
+    always() && needs.deps.outputs.cache-key != '' &&
+    (!startsWith(github.ref, 'refs/pull/') || !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')))
   runs-on: ubuntu-24.04
   permissions:
     actions: write
@@ -507,7 +510,7 @@ cleanup:
       run: |
         deleted=0
         gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY" || deleted=\$?
-        # Older than 6 hours: longer than any run needs its cache.
+        # Older than 6 hours: past the window for Re-run failed jobs.
         gh cache list --repo "\$GITHUB_REPOSITORY" --key "\${KEY%-*-*}-" --limit 100 --json key,createdAt \\
           --jq '.[] | select((.createdAt | sub("\\\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
           while read -r old; do
