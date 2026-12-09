@@ -161,6 +161,22 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
 
 [`bin/private-dependencies-onboard`](../bin/private-dependencies-onboard) runs from a clone of this repo and needs `gh` and `jq`. You need write access to the repo you onboard.
 
+Start with `discover`, to work out what to list:
+
+```sh
+bin/private-dependencies-onboard discover woocommerce/my-plugin
+```
+
+It reads your default branch's workflows, actions, `bin/` scripts (hooks included) and Composer and npm manifests, and lists each private repo they fetch from, with the file and line. It only finds candidates: check what each line fetches, and whether CI still needs it, before you name it to `prepare`. It sorts them into:
+
+- **downloads the broker serves:** release assets, tag archives and `all-plugins` packages;
+- **packages installed from private repos** (Composer or npm): a tag archive or release asset can often take their place, through a Composer `path` repository or a local npm install;
+- **checkouts, clones and file reads** the broker can't replace. [Report them](#reporting-a-problem), so we know what it should support next.
+
+It leaves out public repos, which need no token, and misses commands split over several lines and repo names that aren't written out.
+
+Then name the dependencies to `prepare`:
+
 ```sh
 bin/private-dependencies-onboard prepare woocommerce/my-plugin \
   --release woocommerce/automatewoo gha-dev-build automatewoo.zip \
@@ -185,7 +201,7 @@ Then:
 - `bin/private-dependencies-onboard request-app woocommerce/my-plugin` prints the app request again. It lists every repo, because it can't tell which ones have the app already. Org owners also get the app's settings page, to add the repos themselves.
 - `bin/private-dependencies-onboard guide woocommerce/my-plugin` prints the CI steps again, from your repo's config.
 
-**Using an agent?** Point it at this page and have it run the script. When the script stops, that's a reason to ask, not to edit around it. Pass its warnings on to the repo's owners. Don't change settings, rulesets, app installations or other repos (grants included), even with the access to: list what's needed and who has to do it, from the script's output.
+**Using an agent?** Point it at this page and have it run the script, `discover` first. When the script stops, that's a reason to ask, not to edit around it. Pass its warnings on to the repo's owners. Don't change settings, rulesets, app installations or other repos (grants included), even with the access to: list what's needed and who has to do it, from the script's output.
 
 ### Inputs and outputs
 

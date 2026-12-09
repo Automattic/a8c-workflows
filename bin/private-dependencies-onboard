@@ -16,6 +16,7 @@ REPO_RE='^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$'
 usage() {
 	cat <<'EOF'
 Usage:
+  bin/private-dependencies-onboard discover <owner/repo>
   bin/private-dependencies-onboard prepare <owner/repo> [--dry-run] [--workflow-sha <sha>] <dependency>...
   bin/private-dependencies-onboard request-app <owner/repo>
   bin/private-dependencies-onboard guide <owner/repo> [--workflow-sha <sha>]
@@ -25,6 +26,9 @@ Usage:
   --archive <owner/repo> <tag>                  a tag's source archive
   --slugs woocommerce/all-plugins <slug,...>    plugin packages
 
+discover     Lists the repos that the repo's workflows, actions, bin/ scripts and Composer
+             and npm manifests fetch files from, with where. Run it first, to work
+             out the dependencies to name to prepare.
 prepare      Warns about gaps in the repo's default branch protection, opens a draft PR that adds
              .github/a8c-apps.json, and prints what others have to do before CI can
              download (the app, the grants, the dependencies' protection) and how to use
@@ -630,7 +634,7 @@ prepare() {
 		*) die "unknown argument: $1 (see --help)" ;;
 		esac
 	done
-	[[ $(jq length <<<"$entries") -ge 1 ]] || die "name at least one dependency."
+	[[ $(jq length <<<"$entries") -ge 1 ]] || die "name at least one dependency. To find them: bin/private-dependencies-onboard discover $consumer"
 	[[ $(jq length <<<"$entries") -le 20 ]] || die "at most 20 dependencies."
 
 	info=$(repo_info "$consumer")
@@ -734,6 +738,126 @@ guide_command() {
 	guide "$repo" "$branch" "$(jq -c .privateDependencies <<<"$config")" "${pin%% *}" "${pin#* }"
 }
 
+# owner/name as text can spell it: the name may be built at run time (`woocommerce/$slug`).
+REF_RE="[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._\${}-]+"
+
+# Prints "kind<TAB>line<TAB>owner/name" for each place a file's text (stdin) fetches from another repo. kind is
+# "download" for what the broker serves (release assets, tag archives, all-plugins packages), or what it can't:
+# "checkout or clone", "file read", "Composer package" or "npm package". Commands split over lines are missed.
+repo_refs() {
+	local text
+	text=$(cat)
+	# <kind> <ERE before the repo> <ERE after it> [<ERE its line mustn't match>]. The EREs hold no comma.
+	refs() {
+		grep -n -o -E "$2$REF_RE$3" <<<"$text" | while IFS=: read -r line match; do
+			[[ -z ${4:-} ]] || ! sed -n "${line}p" <<<"$text" | grep -q -E "$4" || continue
+			match=$(sed -E "s,^$2,," <<<"$match")
+			printf '%s\t%s\t%s\n' "$1" "$line" "$(grep -o -E "^$REF_RE" <<<"$match" | sed -E 's/(\.git)?\.*$//')"
+		done || true
+	}
+	refs download "gh +release +download [^|;&#]*(--repo|-R)[ =]+[\"']?" ''
+	refs download 'github\.com/' '/(releases/download|archive|zipball|tarball)/'
+	refs download 'codeload\.github\.com/' '/'
+	refs download 'repos/' '/(releases|zipball|tarball|contents/product-packages/)'
+	refs 'checkout or clone' "repository: *[\"']?" ''
+	refs 'checkout or clone' '(git@github\.com:|git (clone|submodule add) [^|;&#]*github\.com/)' ''
+	refs 'file read' 'raw\.githubusercontent\.com/' '/'
+	refs 'file read' 'repos/' '/contents/' 'contents/product-packages/'
+	refs 'Composer package' '"url" *: *"(https://github\.com/|git@github\.com:)' ''
+	refs 'npm package' '"(github:|git\+https://github\.com/|git\+ssh://git@github\.com[:/]|git://github\.com/)' ''
+}
+
+# Lists the repos a repo's workflows, actions, bin/ scripts (hooks included) and Composer and npm manifests fetch
+# from, with where. Only candidates: a person checks each before naming it to prepare. What the broker can't serve
+# is listed too, as feedback on what it should support.
+discover() {
+	local repo=${1:-} info branch tree files path line kind ref vis self refs='' skipped=() seen='' public=0
+	[[ $repo =~ $REPO_RE ]] || die "discover takes the repo as owner/name."
+	info=$(repo_info "$repo")
+	repo=$(jq -r .full_name <<<"$info")
+	branch=$(jq -r .default_branch <<<"$info")
+	tree=$(gh api "repos/$repo/git/trees/$branch?recursive=1") || die "can't list $repo's files on $branch."
+	[[ $(jq .truncated <<<"$tree") == false ]] || echo "warning: $repo has too many files to list at once; some may be missing." >&2
+	files=$(jq -r '.tree[] | select(.type == "blob")
+		| select(.path | test("^(\\.github/(workflows|actions)/|bin/)|(^|/)(composer|package)\\.json$"))
+		| select(.path | test("(^|/)(vendor|node_modules)/") | not)
+		| [.path, .sha, .size] | @tsv' <<<"$tree")
+	[[ -n $files ]] || die "$repo has no workflows, actions, bin/ scripts or Composer or npm manifests on $branch."
+	echo "Reading $(wc -l <<<"$files" | tr -d ' ') files of $repo on $branch..." >&2
+	while IFS=$'\t' read -r path sha size; do
+		if [[ $size -gt 1048576 ]]; then
+			skipped+=("$path")
+			continue
+		fi
+		text=$(gh api "repos/$repo/git/blobs/$sha" -q '.content | gsub("\n"; "") | @base64d' 2>/dev/null | tr -d '\000') || die "can't read $path on $branch."
+		refs+=$(repo_refs <<<"$text" | awk -F '\t' -v p="$path" '$3 != "" { print $1 "\t" p ":" $2 "\t" $3 }')$'\n'
+	done <<<"$files"
+
+	self=$(tr '[:upper:]' '[:lower:]' <<<"$repo")
+	refs=$(awk -F '\t' -v self="$self" 'NF == 3 && tolower($3) != self' <<<"$refs" | sort -t $'\t' -k3,3 -k1,1 -k2,2 -u)
+	# Public repos need no token, so the broker has nothing to do for them.
+	local downloads='' packages='' others='' runtime=''
+	while IFS=$'\t' read -r kind where ref; do
+		[[ -n $ref ]] || continue
+		if [[ $ref == *[\$\{\}]* ]]; then
+			runtime+="  $ref  $where ($kind)"$'\n'
+			continue
+		fi
+		if [[ $seen != *"|$ref="* ]]; then
+			vis=$(api "repos/$ref" -q .visibility || echo "can't read it: private, or you have no access")
+			seen+="|$ref=$vis"
+		fi
+		vis=${seen##*"|$ref="}
+		vis=${vis%%|*}
+		if [[ $vis == public ]]; then
+			public=$((public + 1))
+			continue
+		fi
+		if [[ $kind == download ]]; then
+			downloads+="$ref ($vis)"$'\t'"$where"$'\n'
+		elif [[ $kind == *package ]]; then
+			packages+="$ref ($vis)"$'\t'"$where ($kind)"$'\n'
+		else
+			others+="$ref ($vis)"$'\t'"$where ($kind)"$'\n'
+		fi
+	done <<<"$refs"
+
+	group() {
+		awk -F '\t' 'NF == 2 { if ($1 != last) { print "  " $1; last = $1 } print "    " $2 }' <<<"$1"
+	}
+	if [[ -n $downloads ]]; then
+		echo "Downloads the broker can serve, to name to prepare as --release, --archive or --slugs. Check each: what"
+		echo "does it fetch, and does CI still need it?"
+		group "$downloads"
+	else
+		echo "Found no download from a private repo that the broker can serve."
+	fi
+	if [[ -n $packages ]]; then
+		echo
+		echo "Packages installed from private repos. The broker can serve a tag's archive (--archive) or a release asset"
+		echo "(--release) in their place, for a Composer \`path\` repository or a local npm install: check whether one fits."
+		group "$packages"
+	fi
+	if [[ -n $runtime ]]; then
+		echo
+		echo "Repo names built at run time. Work out which repos they can be, and check them by hand:"
+		printf '%s' "$runtime"
+	fi
+	if [[ -n $others ]]; then
+		echo
+		echo "Checkouts, clones and file reads the broker can't replace: it serves release assets, tag archives and"
+		echo "all-plugins packages only. Report them ($DOCS#reporting-a-problem), so we know what it should support:"
+		group "$others"
+	fi
+	if [[ ${#skipped[@]} -gt 0 ]]; then
+		echo
+		echo "Not read, over 1 MB: ${skipped[*]}"
+	fi
+	[[ $public -eq 0 ]] || echo "Left out $public places that fetch from public repos, which need no token."
+	echo
+	echo "Only workflows, actions, bin/ scripts and Composer and npm manifests are read. Then: bin/private-dependencies-onboard prepare $repo --dry-run <dependency>..."
+}
+
 # gh's login token can't add repos to an app installation, so this only asks.
 request_app() {
 	local consumer=${1:-} info config repos org slug installation_id orgs=() settings=()
@@ -778,6 +902,7 @@ command -v gh >/dev/null || die "needs the GitHub CLI (gh)."
 command -v jq >/dev/null || die "needs jq."
 
 case "${1:-}" in
+discover) shift && discover "$@" ;;
 prepare) shift && prepare "$@" ;;
 request-app) shift && request_app "$@" ;;
 guide) shift && guide_command "$@" ;;
