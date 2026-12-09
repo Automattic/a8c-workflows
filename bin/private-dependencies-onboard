@@ -239,7 +239,7 @@ check_protection() {
 			echo "  An owner of the $org org adds $repo to an org ruleset that requires this. If you're an agent, ask; don't add a ruleset yourself. To ask, $(contact "$org")." >&2
 		fi
 		if printf '%s\n' "${problems[@]}" | grep -qi codeowners; then
-			echo "  Add the CODEOWNERS lines in the draft PR this opens (branch $BRANCH), not a separate one: GitHub asks only the base branch's code owners to review, so lines that land with the config need no review from the teams they add." >&2
+			echo "  Add the CODEOWNERS lines in the draft PR this opens (branch $BRANCH), not a separate one: GitHub asks only the base branch's code owners to review, so lines that land with the config need no review from the teams they add, unless the base branch's CODEOWNERS already names them for those files." >&2
 		fi
 		echo "  More: $DOCS#onboarding-with-the-script" >&2
 		return
@@ -756,7 +756,7 @@ repo_refs() {
 	# ${{ matrix.repo }} -> ${{matrix.repo}}, so a name built from it stays one word.
 	text=$(sed -E ':a
 s/(\$\{\{[^}]*) +/\1/
-ta' | sed -E 's/^[[:space:]]*(#|\/\/).*//')
+ta' | sed -E 's/^[[:space:]]*(#|\/\/).*//; s/"homepage"[[:space:]]*:.*//')
 	# <kind> <ERE before the repo> <ERE after it> [<ERE its line mustn't match>]. The EREs hold no comma.
 	refs() {
 		grep -n -o -E "$2$REF_RE$3" <<<"$text" | while IFS=: read -r line match; do
@@ -765,7 +765,7 @@ ta' | sed -E 's/^[[:space:]]*(#|\/\/).*//')
 			printf '%s\t%s\t%s\n' "$1" "$line" "$(grep -o -E "^$REF_RE" <<<"$match" | head -1 | sed -E 's/(\.git)?\.*$//')"
 		done || true
 	}
-	refs download "gh +release +download [^|;&]*(--repo|-R)[ =]*[\"']?" ''
+	refs download "gh +release +download ([^|;&]* )?(--repo[ =]+|-R *)[\"']?(https://)?(github\\.com/)?" ''
 	refs download 'github\.com/' '/(releases/(latest/)?download|archive|zipball|tarball)/' '/archive/refs/heads/'
 	refs download 'codeload\.github\.com/' '/' 'codeload\.github\.com/[^/]+/[^/]+/[^/]+/refs/heads/'
 	refs download 'repos/' '/(releases|zipball|tarball)'
@@ -780,11 +780,11 @@ ta' | sed -E 's/^[[:space:]]*(#|\/\/).*//')
 	refs 'Composer package' '"url" *: *"(https://github\.com/|git@github\.com:|ssh://git@github\.com/)' ''
 }
 
-# The files discover reads from a git tree (JSON on stdin), as "path<TAB>sha<TAB>size", paths prefixed with $1.
+# The files in a git tree (JSON on stdin), as "path<TAB>sha<TAB>size", paths prefixed with $1. A path with a control
+# character comes as "!<TAB>path", JSON-quoted: a tab in it would break the fields.
 discover_files() {
 	jq -r --arg prefix "$1" '.tree[] | select(.type == "blob") | .path = $prefix + .path
-		| select(.path | test("(^|/)(vendor|node_modules)/") | not)
-		| [.path, .sha, .size] | @tsv'
+		| if (.path | test("[\\x00-\\x1f\\x7f]")) then "!\t" + (.path | tojson) else ([.path, .sha, .size] | @tsv) end'
 }
 
 # Lists the repos that the files in a repo's .github/ (workflows, actions, scripts) and bin/ (hooks included), and its
@@ -797,24 +797,33 @@ discover() {
 	repo=$(jq -r .full_name <<<"$info")
 	branch=$(jq -r .default_branch <<<"$info")
 	[[ $(jq .size <<<"$info") != 0 ]] || die "$repo is empty."
-	tree=$(gh api "repos/$repo/git/trees/$branch") || die "can't list $repo's files on $branch."
+	tree=$(gh api "repos/$repo/git/trees/$(jq -rn --arg b "$branch" '$b | @uri')") || die "can't list $repo's files on $branch."
 	files=$(discover_files '' <<<"$tree" | grep -E '^composer\.json'$'\t' || true)$'\n'
-	for dir in .github bin tools; do
+	# <dir> <sha>: the folder's tree.
+	subtree() { gh api "repos/$repo/git/trees/$2${3:-}" || die "can't list $repo's $1/ on $branch."; }
+	for dir in .github bin; do
 		sha=$(jq -r --arg d "$dir" '.tree[] | select(.type == "tree" and .path == $d) | .sha' <<<"$tree")
 		[[ -n $sha ]] || continue
-		sub=$(gh api "repos/$repo/git/trees/$sha?recursive=1") || die "can't list $repo's $dir/ on $branch."
+		sub=$(subtree "$dir" "$sha" '?recursive=1') || exit 1
 		[[ $(jq .truncated <<<"$sub") == false ]] || die "$repo's $dir/ has too many files to list, so discover can't read all of it."
-		sub=$(discover_files "$dir/" <<<"$sub")
-		[[ $dir != tools ]] || sub=$(grep -E '^tools/[^/]+/composer\.json'$'\t' <<<"$sub" || true)
-		files+=$sub$'\n'
+		files+=$(discover_files "$dir/" <<<"$sub")$'\n'
 	done
+	# tools/*/composer.json, one folder at a time, so a big folder elsewhere in tools/ can't get in the way.
+	sha=$(jq -r '.tree[] | select(.type == "tree" and .path == "tools") | .sha' <<<"$tree")
+	if [[ -n $sha ]]; then
+		sub=$(subtree tools "$sha") || exit 1
+		while IFS=$'\t' read -r dir sha; do
+			[[ -n $sha ]] || continue
+			sub=$(subtree "tools/$dir" "$sha") || exit 1
+			files+=$(discover_files "tools/$dir/" <<<"$sub" | grep -E '^tools/[^/]+/composer\.json'$'\t' || true)$'\n'
+		done < <(jq -r '.tree[] | select(.type == "tree") | [.path, .sha] | @tsv' <<<"$sub")
+	fi
 	files=$(grep . <<<"$files" || true)
 	[[ -n $files ]] || die "$repo has no files in .github/ or bin/, or composer.json, on $branch."
 	echo "Reading $(wc -l <<<"$files" | tr -d ' ') files of $repo on $branch..." >&2
 	while IFS=$'\t' read -r path sha size; do
-		# A tab or other control character in a path would break the lists below, or reach the terminal.
-		if [[ $path == *[[:cntrl:]]* || -z $sha ]]; then
-			odd+=("$(printf '%q' "$path")")
+		if [[ $path == '!' ]]; then
+			odd+=("$sha")
 			continue
 		fi
 		if [[ $size -gt 1048576 ]]; then

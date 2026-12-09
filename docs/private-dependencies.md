@@ -174,7 +174,7 @@ It reads your default branch's `.github/` (workflows, actions, scripts), `bin/` 
 - **repo names built at run time,** such as `repository: ${{ matrix.repo }}`, to work out and check by hand;
 - **checkouts, clones, file reads and branch archives** the broker can't replace. [Report them](#reporting-a-problem), so we know what it should support next.
 
-It leaves out public repos, which need no token, and comment lines, and misses commands split over several lines.
+It leaves out public repos, which need no token, and comment lines. It misses commands split over several lines and some names built at run time, such as with `format()`.
 
 Then name the dependencies to `prepare`:
 
@@ -191,7 +191,7 @@ Run it with `--dry-run` first. `prepare` looks up each repo ID, then:
    - One ruleset that requires pull requests. In the woocommerce org: with code owner review and stale approvals dismissed. Elsewhere: with at least one approval, stale approvals dismissed, approval of the latest push and code owner review. The message lists what the closest ruleset lacks.
    - In the woocommerce org, `CODEOWNERS` ends with lines that give `.github/a8c-apps.json`, the `CODEOWNERS` file itself and `.github/workflows/` only to woocommerce teams, as [Grants](#grants) describes for dependencies. Elsewhere, it gives `.github/a8c-apps.json` and `.github/workflows/` an owner.
 
-   When no ruleset does, an owner of your org adds the repo to an org ruleset that requires this; don't add one yourself. Who can bypass a ruleset is for org owners to keep in check; the script doesn't check it. Add missing `CODEOWNERS` lines in the PR `prepare` opens (step 2), not a separate one: GitHub asks for review only from the code owners on the base branch, so lines that land with the config need no review from the teams they add, while a later config change would.
+   When no ruleset does, an owner of your org adds the repo to an org ruleset that requires this; don't add one yourself. Who can bypass a ruleset is for org owners to keep in check; the script doesn't check it. Add missing `CODEOWNERS` lines in the PR `prepare` opens (step 2), not a separate one: GitHub asks for review only from the code owners on the base branch, so lines that land with the config need no review from the teams they add (unless the base branch's `CODEOWNERS` already names them for those files), while a later config change would.
    For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
 2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. `--dry-run` prints the file instead. The branch is always `add/private-dependencies`: if an earlier run left one, the script stops and says how to recover.
 3. **Prints what others have to do before CI can download,** in the PR too, each with who does it: merging this PR, the app request to post, each dependency's grant, and each dependency the broker would refuse for its protection.
