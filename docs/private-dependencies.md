@@ -185,7 +185,7 @@ Then:
 - `bin/private-dependencies-onboard request-app woocommerce/my-plugin` prints the app request again. It lists every repo, because it can't tell which ones have the app already. Org owners also get the app's settings page, to add the repos themselves.
 - `bin/private-dependencies-onboard guide woocommerce/my-plugin` prints the CI steps again, from your repo's config.
 
-**Using an agent?** Point it at this page and have it run the script. A check that fails is a reason to stop and ask, not to edit around it. Don't change settings, rulesets, app installations or other repos (grants included), even with the access to: list what's needed and who has to do it, from the script's output.
+**Using an agent?** Point it at this page and have it run the script. When the script stops, that's a reason to ask, not to edit around it. Pass its warnings on to the repo's owners. Don't change settings, rulesets, app installations or other repos (grants included), even with the access to: list what's needed and who has to do it, from the script's output.
 
 ### Inputs and outputs
 

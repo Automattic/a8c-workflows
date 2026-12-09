@@ -335,7 +335,8 @@ org_downloads_lines() {
 			jq -e '.status == "404"' <<<"$text" >/dev/null 2>&1 && continue
 			exit 1
 		}
-		text=$(jq -r '.content | gsub("\n"; "") | @base64d' <<<"$text") || exit 1
+		# Files over 1 MB come back with no content.
+		text=$(jq -er 'if .encoding == "base64" then .content | gsub("\n"; "") | @base64d else error end' <<<"$text") || exit 1
 		grep -n ORG_DOWNLOADS <<<"$text" | awk -v p="$path" '{ print p ":" $0 }' || true
 	done
 }
