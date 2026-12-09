@@ -519,7 +519,7 @@ EOF
 	echo "2. In each job that uses the files, add \`needs: deps\` and this step before anything reads them:"
 	echo
 	fenced yaml <<'EOF'
-# Keep the path: the cache matches only the path it was saved with. Any actions/cache version restores it.
+# Keep the path: the cache matches only the path it was saved with. Any current actions/cache release restores it.
 - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
   with:
     key: ${{ needs.deps.outputs.cache-key }}
@@ -527,7 +527,7 @@ EOF
     fail-on-cache-miss: true
 EOF
 	echo
-	echo "   If \`deps\` fails, these jobs are skipped, and GitHub counts a skipped job as passing in required checks. Make sure a required check fails then, such as a last job with \`if: always()\` that fails unless every job it needs succeeded."
+	echo "   If \`deps\` fails, these jobs are skipped, and GitHub counts a skipped job as passing in required checks. Make sure a required check fails then, such as a last job with \`if: always()\` that fails when \`deps\` failed or was cancelled."
 	echo
 	echo "   The files land at:"
 	echo
@@ -559,7 +559,7 @@ EOF
 	echo
 	echo "   A script that skips files already in place can be fed by unzipping these files where it looks first. The broker can't replace the token for anything else, such as cloning a branch or installing private packages."
 	echo
-	echo "4. Keep \`id-token: write\` on \`deps\` only, and don't pass \`secrets: inherit\`. Other jobs' permissions are up to you: the broker doesn't check them. Keep the files, the ZIPs and anything you unpack from them, under \`\$RUNNER_TEMP\`. If a tool needs one in the workspace, use a gitignored folder. Never put them in a path you cache or upload."
+	echo "4. Keep \`id-token: write\` on \`deps\` only, and don't pass \`secrets: inherit\`. Your own jobs' permissions are up to you: the broker doesn't check them. Keep the files, the ZIPs and anything you unpack from them, under \`\$RUNNER_TEMP\`. If a tool needs one in the workspace, use a gitignored folder. Never put them in a path you cache or upload."
 	echo
 	echo "5. Move test CI only: runs for \`push\`, \`pull_request\`, \`schedule\` and \`workflow_dispatch\`. Leave release and deploy workflows as they are, and keep the \`ORG_DOWNLOADS\` secret for them. Once nothing in the repo uses it, an org owner removes the repo from the secret's repository access."
 	echo
@@ -598,11 +598,14 @@ cc Quality Ops$([[ $2 != woocommerce ]] || echo ', @nerrad')
 EOF
 }
 
-# The owners CODEOWNERS gives a dependency's grants file on its default branch, space-separated, or nothing.
+# The owners CODEOWNERS gives a dependency's grants file on its default branch, space-separated: nothing when there's
+# no CODEOWNERS or it names no owner. Fails when either can't be read.
 grants_owners() {
-	local branch codeowners
-	branch=$(api "repos/$1" -q .default_branch) || return 0
-	codeowners=$(codeowners_at "$1" "$branch") || return 0
+	local branch codeowners status=0
+	branch=$(api "repos/$1" -q .default_branch) || return 1
+	codeowners=$(codeowners_at "$1" "$branch") || status=$?
+	[[ $status -ne 2 ]] || return 0
+	[[ $status -eq 0 ]] || return 1
 	owners_of "$(tail -n +2 <<<"$codeowners")" "$CONFIG"
 }
 
@@ -626,9 +629,10 @@ blocking_steps() {
 			if [[ $repo == "$ALL_PLUGINS" ]]; then
 				echo "- **$repo**: an all-plugins admin opens a pull request that adds this grant to \`privateDependencyGrants\` in its \`$CONFIG\`, and the \`all-plugins-repo-grants\` team reviews it (to ask, $(contact "${ALL_PLUGINS%%/*}")):"
 			else
-				owners=$(grants_owners "$repo")
 				# In backticks, so the PR body doesn't notify them before anyone asks.
-				if [[ -n $owners ]]; then
+				if ! owners=$(grants_owners "$repo"); then
+					who=" (your access can't read its CODEOWNERS, so ask its maintainers, such as whoever merged its recent pull requests)"
+				elif [[ -n $owners ]]; then
 					who=". To ask, contact $(sed -E "s/[^ ]+/\`&\`/g; s/ /, /g" <<<"$owners"), the code owners of that file"
 				else
 					who=" (its CODEOWNERS names no owner for that file, so ask its maintainers, such as whoever merged its recent pull requests)"
@@ -884,7 +888,7 @@ discover() {
 		fi
 		text=$(gh api "repos/$repo/git/blobs/$sha" -q '.content | gsub("\n"; "") | @base64d' 2>/dev/null | LC_ALL=C tr -d '\000') || die "can't read $path on $branch."
 		# A workflow that never names ORG_DOWNLOADS can't hand it to anything it runs.
-		[[ ! $path =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] || grep -q ORG_DOWNLOADS <<<"$text" || no_token+="$path|"
+		[[ ! $path =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] || grep -Eq 'ORG_DOWNLOADS|secrets\[' <<<"$text" || no_token+="$path|"
 		refs+=$(repo_refs <<<"$text" | awk -F '\t' -v p="$path" '$3 != "" { print $1 "\t" p ":" $2 "\t" $3 }')$'\n'
 	done <<<"$files"
 

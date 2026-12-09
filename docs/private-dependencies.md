@@ -99,7 +99,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
            with:
              persist-credentials: false
-         # Keep the path: the cache matches only the path it was saved with. Any actions/cache version restores it.
+         # Keep the path: the cache matches only the path it was saved with. Any current actions/cache release restores it.
          - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
            with:
              key: ${{ needs.deps.outputs.cache-key }}
@@ -138,11 +138,11 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
    ```
 
    - If the jobs that use the files have an `if:`, give `deps` the same one, so runs that use no files don't call the broker.
-   - If `deps` fails, the jobs that need it are skipped, not failed, and GitHub counts a skipped job as passing in required checks. Make sure a required check fails then, such as a last job with `if: always()` that fails unless every job it needs succeeded.
+   - If `deps` fails, the jobs that need it are skipped, not failed, and GitHub counts a skipped job as passing in required checks. Make sure a required check fails then, such as a last job with `if: always()` that fails when `deps` failed or was cancelled.
    - Runs for other events, such as `pull_request_review` or `merge_group`, are refused: keep the jobs that need the files off them.
    - Grant `id-token: write` on the calling job only, never workflow-wide, and never to a job that runs your code.
    - Don't pass `secrets: inherit`. The workflow needs no secrets.
-   - Other jobs' `permissions` are up to you: the broker doesn't check them. The example's `contents: read` is a suggestion.
+   - Your own jobs' `permissions` are up to you: the broker doesn't check them. Give each what its steps need: under a workflow-wide `permissions: {}`, as in the example, a job that checks out a private repo needs `contents: read`.
    - Keep the files, the ZIPs and anything you unpack from them, outside the workspace, under `${{ runner.temp }}`. If a tool needs one in the workspace, use a gitignored folder (see wp-env below). Never upload them as an artifact or save them to another cache. Anyone who can read the repo can download an artifact.
    - The cache has no download in the UI or the API: only workflow runs in your repo can restore it. A run can restore caches saved on its own ref and on the default branch, so a cache saved by a default-branch run (`push`, `schedule`, a dispatch on trunk) is open to every branch's runs until cleanup deletes it. Keep the cleanup job.
    - Keep fork pull request workflows off for private repos (the org's Actions setting). With them on, anyone who can read the repo could fork it, and their pull request's workflow could restore caches saved on its base branch.
@@ -177,7 +177,7 @@ It reads your default branch's `.github/` (workflows, actions, scripts), `bin/` 
 - **checkouts, clones, file reads and branch archives** the broker can't replace. [Report them](#reporting-a-problem), so we know what it should support next;
 - **fetches in workflows that don't use `ORG_DOWNLOADS`,** with another token or none. Release and deploy workflows stay as they are. For the rest, check whether test CI needs what they fetch, and whether the broker serves it another way, such as a plugin package from `all-plugins`.
 
-It also lists every line that uses `ORG_DOWNLOADS`, as `prepare` does. A line that hands the token to a script outside the files it reads, such as one in `tests/`, leads to fetches it didn't see: read that script yourself.
+It also lists the lines that use `ORG_DOWNLOADS`, as `prepare` does: every one in your workflows and actions, and those code search finds elsewhere, which can miss some. A line that hands the token to a script outside the files it reads, such as one in `tests/`, leads to fetches it didn't see: read that script yourself.
 
 It leaves out public repos, which need no token, and comment lines. It misses commands split over several lines and some names built at run time, such as with `format()`.
 
