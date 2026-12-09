@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks a .github/a8c-apps.json the way the private dependencies broker reads it, like the validate-a8c-apps action
-# does in CI. Usage: bin/validate-a8c-apps [--require <key>] [--committed] [file], default .github/a8c-apps.json.
+# does in CI. Usage: bin/validate-a8c-apps [--require <key>]... [--committed] [file], default .github/a8c-apps.json.
 # Needs Node and Python 3.
 set -euo pipefail
 dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../actions/validate-a8c-apps" && pwd)
-[[ -d $dir/node_modules/ajv ]] || npm ci --ignore-scripts --no-audit --no-fund --loglevel=error --prefix "$dir" >&2
+# Again after a lockfile change, so a clone doesn't keep checking with the tree it first installed.
+[[ $dir/node_modules/.package-lock.json -nt $dir/package-lock.json ]] || npm ci --ignore-scripts --no-audit --no-fund --loglevel=error --prefix "$dir" >&2
 exec "$dir/validate" "$@"

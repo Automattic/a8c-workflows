@@ -22,12 +22,13 @@ for f in tests/a8c-apps/invalid/*.json; do
 done
 bin/validate-a8c-apps --require privateDependencyGrants tests/a8c-apps/valid/grants.json >/dev/null || { echo "FAIL: grants.json has privateDependencyGrants"; failed=1; }
 expect_refused tests/a8c-apps/valid/consumer.json --require privateDependencyGrants tests/a8c-apps/valid/consumer.json
+expect_refused tests/a8c-apps/valid/grants.json --require privateDependencyGrants --require privateDependencies tests/a8c-apps/valid/grants.json
 
 tmp=$(mktemp -d)
 python3 -c 'import json; print(json.dumps({"otherTool": "x" * 65536}))' >"$tmp/big.json"
 [[ $(wc -c <"$tmp/big.json") -gt 65536 ]] || { echo "FAIL: couldn't make the oversize fixture"; failed=1; }
 expect_refused "$tmp/big.json" "$tmp/big.json"
-ln -s "$PWD/tests/a8c-apps/valid/grants.json" "$tmp/link.json"
+ln -s "$PWD/tests/a8c-apps/valid/grants.json" "$tmp/link.json" && [[ -L $tmp/link.json ]] || { echo "FAIL: couldn't make the symlink fixture"; failed=1; }
 expect_refused "$tmp/link.json" "$tmp/link.json"
 rm -f "$tmp/big.json" "$tmp/link.json"
 rmdir "$tmp"

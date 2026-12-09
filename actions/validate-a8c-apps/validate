@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Checks a .github/a8c-apps.json the way the private dependencies broker reads it: the rules a schema can't express,
 # then the schema. Needs this folder's node_modules (npm ci --ignore-scripts).
-# Usage: validate [--require <key>] [--committed] [file]
-#   --require   fail when the file lacks this key: privateDependencyGrants in a repo that grants
+# Usage: validate [--require <key>]... [--committed] [file]
+#   --require   fail when the file lacks this key: privateDependencies in a consumer, privateDependencyGrants in a
+#               repo that grants. Repeat it for a repo that does both.
 #   --committed check the file as committed at HEAD, as the broker reads it, rather than the working tree
 set -euo pipefail
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-require='' committed='' file=.github/a8c-apps.json
+require=() committed='' file=''
 while [[ $# -gt 0 ]]; do
 	case $1 in
-	--require) require=${2:?--require takes a key} && shift 2 ;;
+	--require) require+=(--require "${2:?--require takes a key}") && shift 2 ;;
 	--committed) committed=1 && shift ;;
-	*) file=$1 && shift ;;
+	*) [[ -z $file ]] || { echo "usage: validate [--require <key>]... [--committed] [file]" >&2; exit 2; }
+		file=$1 && shift ;;
 	esac
 done
+file=${file:-.github/a8c-apps.json}
 fail() {
 	echo "$file: $*"
 	exit 1
@@ -32,6 +35,6 @@ else
 	[[ ! -L $file ]] || fail "a symlink: the broker reads only a regular file"
 	[[ -f $file ]] || fail "not found"
 fi
-python3 -I "$here/strict-json.py" ${require:+--require "$require"} --name "$file" "$src" || exit 1
+python3 -I "$here/strict-json.py" ${require[@]+"${require[@]}"} --name "$file" "$src" || exit 1
 node "$here/validate-schema.mjs" "$here/../../schemas/a8c-apps.schema.json" "$src" "$file"
 echo "$file: OK"

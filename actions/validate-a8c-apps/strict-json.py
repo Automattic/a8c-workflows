@@ -4,14 +4,16 @@ The broker (wpcom's Strict_Json and Config) refuses a file over 64 KB, text PHP'
 deeper than json_decode()'s depth of 8, a top-level value that isn't an object, a key repeated within one object
 (compared after unescaping), and a number it reads as a float where it needs an integer. A refused file voids every
 entry and grant in it. This also refuses what the broker reads but a reviewer may not: escapes in keys, which can
-spell a broker key unreadably, and \\u escapes anywhere. Prints one line per problem and exits 1 if there are any.
+spell a broker key unreadably, \\u escapes anywhere, and invisible formatting characters such as bidi controls, which
+can make a diff show something else. Prints one line per problem and exits 1 if there are any.
 
-Usage: strict-json.py [--require <key>] [--name <label>] <file>
+Usage: strict-json.py [--require <key>]... [--name <label>] <file>
 """
 
 import json
 import re
 import sys
+import unicodedata
 
 MAX_BYTES = 65536
 MAX_DEPTH = 8
@@ -20,6 +22,8 @@ BROKER_KEYS = ("privateDependencies", "downloadWorkflows", "privateDependencyGra
 # In valid JSON every '"' outside a string opens one, so this finds each string in order.
 STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
 KEY_AFTER = re.compile(r"[ \t\n\r]*:")
+# A \u escape: one preceded by an even number of backslashes, so "\\u" (a backslash, then u) isn't one.
+U_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u")
 
 
 class Refused(Exception):
@@ -75,7 +79,7 @@ def not_ints(value, path):
             yield from not_ints(child, path + (i,))
 
 
-def check(raw, require):
+def check(raw, required):
     if len(raw) > MAX_BYTES:
         return [f"the file is over {MAX_BYTES} bytes, the most the broker reads"]
     try:
@@ -99,18 +103,22 @@ def check(raw, require):
     if too_deep:
         return [f"nested deeper than the broker reads (json_decode() depth {MAX_DEPTH})"]
     problems = []
+    # Quoted as written: a decoded string can hold what the escapes were hiding.
     for m in STRING.finditer(text):
         if "\\" not in m.group():
             continue
         if KEY_AFTER.match(text, m.end()):
-            problems.append(f"the key {json.dumps(json.loads(m.group()), ensure_ascii=False)} is written with escapes: write keys as plain text")
-        elif "\\u" in m.group():
-            problems.append(f"the string {json.dumps(json.loads(m.group()), ensure_ascii=False)} uses \\u escapes: write it as plain UTF-8")
+            problems.append(f"the key {m.group()} is written with escapes: write keys as plain text")
+        elif U_ESCAPE.search(m.group()):
+            problems.append(f"the string {m.group()} uses \\u escapes: write it as plain UTF-8")
+    for c in sorted({c for c in text if unicodedata.category(c) == "Cf"}):
+        problems.append(f"holds the invisible character U+{ord(c):04X} ({unicodedata.name(c, 'unnamed')}): remove it")
     for key in BROKER_KEYS:
         for path in not_ints(doc.get(key), (key,)):
             problems.append(f"{pointer(path)}: write numbers as plain integers, without a decimal point or exponent")
-    if require and require not in doc:
-        problems.append(f"{require} is missing: without it the broker reads nothing from this file")
+    for key in required:
+        if key not in doc:
+            problems.append(f"{key} is missing: without it the broker reads nothing from this file")
     return problems
 
 
@@ -121,15 +129,15 @@ def clean(line):
 
 def main():
     args = sys.argv[1:]
-    require = name = None
+    required, name = [], None
     while len(args) > 1 and args[0] in ("--require", "--name"):
         if args[0] == "--require":
-            require = args[1]
+            required.append(args[1])
         else:
             name = args[1]
         args = args[2:]
     if len(args) != 1:
-        sys.exit("usage: strict-json.py [--require <key>] [--name <label>] <file>")
+        sys.exit("usage: strict-json.py [--require <key>]... [--name <label>] <file>")
     name = name or args[0]
     try:
         with open(args[0], "rb") as f:
@@ -137,7 +145,7 @@ def main():
     except OSError as e:
         print(clean(f"{name}: can't read it: {e.strerror}"))
         sys.exit(1)
-    problems = check(raw, require)
+    problems = check(raw, required)
     for p in problems:
         print(clean(f"{name}: {p}"))
     sys.exit(1 if problems else 0)

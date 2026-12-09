@@ -11,7 +11,7 @@ inputs:
     required: false
     default: .github/a8c-apps.json
   require:
-    description: A key the file must have. privateDependencyGrants in a repo that grants, so dropping it fails.
+    description: Keys the file must have, separated by spaces, so dropping one fails. privateDependencies in a consumer, privateDependencyGrants in a repo that grants.
     required: false
     default: ''
 
@@ -27,4 +27,8 @@ runs:
       env:
         FILE: ${{ inputs.file }}
         REQUIRE: ${{ inputs.require }}
-      run: '"$GITHUB_ACTION_PATH/validate" --committed ${REQUIRE:+--require "$REQUIRE"} "$FILE"'
+      run: |
+        read -r -a keys <<<"$REQUIRE"
+        args=()
+        for key in ${keys[@]+"${keys[@]}"}; do args+=(--require "$key"); done
+        "$GITHUB_ACTION_PATH/validate" --committed ${args[@]+"${args[@]}"} "$FILE"
