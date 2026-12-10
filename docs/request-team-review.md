@@ -22,8 +22,9 @@ Draft pull requests are skipped; the run for `ready_for_review` asks once the dr
 1. The org has a "Team review requests" app (Pull requests write, Members read) that the broker accepts. For the woocommerce org it's `woocommerce-review-requests`.
 2. An org owner adds the repo to the app's repository access ("Only select repositories").
 3. The team has at least read access to the repo, or GitHub refuses the request.
-4. For a public repo, check that the org's Actions event policy allows `pull_request_target` for the caller's workflow file. GitHub doesn't start a `pull_request_target` run in a public repo without it, and the run fails with `startup_failure`. If the policy names files, keep the caller's file name.
-5. A PR adds the caller:
+4. If the team uses auto-assignment, turn on "Only notify requested team members" in its code review settings. Auto-assignment swaps the team for a member, so a later run (on `reopened` or `ready_for_review`) requests the team again beside that member. Without the setting, that notifies every member of the team.
+5. For a public repo, check that the org's Actions event policy allows `pull_request_target` for the caller's workflow file. GitHub doesn't start a `pull_request_target` run in a public repo without it, and the run fails with `startup_failure`. If the policy names files, keep the caller's file name.
+6. A PR adds the caller:
 
 ```yaml
 name: Request team review
