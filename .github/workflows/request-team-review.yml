@@ -1,0 +1,140 @@
+# Requests a team's review on a pull request through the request reviewers broker on WordPress.com, unless the author
+# is a bot, is listed in `skip-authors`, or is an active member of the team. Callers run it on `pull_request_target`,
+# with no stored token. Docs: docs/request-team-review.md.
+#
+# The broker serves this file only when it's called pinned to a full commit SHA, on `pull_request_target`. This job
+# holds `id-token: write`, so it never checks out or runs code from the pull request, and runs no third-party code.
+# Keep it that way.
+name: Request team review
+
+on:
+  workflow_call:
+    inputs:
+      team:
+        description: Slug of the team to request, in the repo's org, such as `chronos`.
+        type: string
+        required: true
+      skip-authors:
+        description: Logins whose pull requests get no request, separated by spaces, commas or line breaks. For accounts GitHub doesn't mark as bots, such as a release account.
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  request:
+    name: Request review
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write # The broker authenticates the run by its OIDC token.
+    steps:
+      - name: Request team review
+        shell: bash
+        env:
+          BROKER_URL: https://public-api.wordpress.com/wpcom/v2/github-actions/request-reviewers
+          AUDIENCE: https://public-api.wordpress.com/wpcom/v2/github-actions/request-reviewers
+          DOCS: https://github.com/Automattic/a8c-workflows/blob/trunk/docs/request-team-review.md
+          EVENT: ${{ github.event_name }}
+          TEAM: ${{ inputs.team }}
+          SKIP_AUTHORS: ${{ inputs.skip-authors }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PULL_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # Never `set -x` here, and never print a token.
+          set -euo pipefail
+          shopt -s inherit_errexit
+          umask 077
+
+          cmd_data() {
+            local s="$1"
+            s="${s//'%'/%25}"
+            s="${s//$'\r'/%0D}"
+            s="${s//$'\n'/%0A}"
+            printf '%s' "$s"
+          }
+          mask() { printf '::add-mask::%s\n' "$(cmd_data "$1")"; }
+          fail() {
+            printf '::error title=Request team review::%s\n' "$(cmd_data "$1")"
+            exit 1
+          }
+
+          [[ "$EVENT" == pull_request_target ]] || fail "Call this workflow from a pull_request_target run, not $EVENT. See $DOCS"
+          [[ "$TEAM" =~ ^[a-z0-9][a-z0-9_-]{0,99}$ ]] || fail "team takes a team slug, such as chronos. See $DOCS"
+          [[ "$PULL_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || fail 'The event names no pull request.'
+
+          read -r -a skip <<< "${SKIP_AUTHORS//[,$'\n']/ }"
+          for login in "${skip[@]}"; do
+            if [[ "${login,,}" == "${AUTHOR,,}" ]]; then
+              echo "$AUTHOR is in skip-authors: no review requested."
+              exit 0
+            fi
+          done
+
+          # Options go to curl on stdin, so tokens never reach the process list.
+          conf() {
+            if [[ "$2" == *[\"\\[:cntrl:]]* ]]; then
+              echo '::error title=Request team review::Refusing a value curl could misread.' >&2
+              exit 1
+            fi
+            printf '%s = "%s"\n' "$1" "$2"
+          }
+          https() {
+            curl -q --config - --globoff --proto '=https' --tlsv1.2 --max-redirs 0 --silent --show-error --connect-timeout 15 "$@"
+          }
+
+          work="$(mktemp -d)"
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+            fail "No OIDC token is available. The job that calls this workflow needs \`permissions: id-token: write\`. See $DOCS"
+          fi
+          mask "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+          [[ "$ACTIONS_ID_TOKEN_REQUEST_URL" =~ ^https://[^\"\\[:space:][:cntrl:]]+$ ]] || fail 'The runner gave an unexpected OIDC request URL.'
+          [[ "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]] || fail 'The runner gave an unexpected OIDC request token.'
+          audience="$(jq -rn --arg a "$AUDIENCE" '$a | @uri')"
+          body="$(jq -cn --argjson n "$PULL_NUMBER" --arg t "$TEAM" '{pull_number: $n, team: $t}')"
+
+          # Sets $token: a fresh OIDC token for the broker, which takes each token once.
+          oidc_token() {
+            token="$({ conf url "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience"
+              conf header "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"; } \
+              | https --fail --max-time 30 --max-filesize 65536 | jq -r '.value // ""')" || token=''
+            [[ -n "$token" ]] || fail 'Could not get an OIDC token from the runner.'
+            mask "$token"
+            [[ "$token" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || fail 'The runner gave an OIDC token that is not a JWT.'
+          }
+
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            oidc_token
+            status="$({ conf url "$BROKER_URL"; conf header "Authorization: Bearer $token"; } \
+              | https --max-time 60 --max-filesize 65536 \
+                --header 'Content-Type: application/json' --header 'Accept: application/json' --data "$body" \
+                --output "$work/response.json" --write-out '%{http_code}')" || status=000
+            [[ "$status" =~ ^[0-9]{3}$ ]] || status=000
+            if [[ "$status" == 000 || "$status" == 5?? ]] && [[ "$status" != 500 ]] && (( attempt < 3 )); then
+              echo "The broker didn't answer (HTTP $status). Trying again with a new token."
+              sleep $((attempt * 10))
+              continue
+            fi
+            break
+          done
+
+          request_id="$(jq -r '.requestId // "" | tostring' "$work/response.json" 2>/dev/null | tr -cd 'A-Za-z0-9_-' | cut -c 1-64)" || request_id=''
+          echo "Broker request ID: ${request_id:-none}"
+          if [[ "$status" != 200 ]]; then
+            detail="$(jq -r 'def field($n): . // "none" | tostring | .[0:$n];
+              select(type == "object") | "code: \(.code | field(100)), message: \(.message | field(500))"' \
+              "$work/response.json" 2>/dev/null | tr -d '[:cntrl:]' | cut -c 1-700)" || detail=''
+            fail "The broker refused the request (HTTP $status). ${detail:-It gave no details.} See $DOCS#errors"
+          fi
+
+          outcome="$(jq -r '.outcome // "" | tostring' "$work/response.json" 2>/dev/null | tr -cd 'a-z_' | cut -c 1-40)" || outcome=''
+          case "$outcome" in
+            requested) echo "Requested a review from the $TEAM team." ;;
+            skipped_bot) echo "$AUTHOR is a bot: no review requested." ;;
+            skipped_author_in_team) echo "$AUTHOR is on the $TEAM team: no review requested." ;;
+            skipped_already_requested) echo "The $TEAM team is already requested." ;;
+            *) fail "The broker's answer has an unexpected outcome. See $DOCS#errors" ;;
+          esac
