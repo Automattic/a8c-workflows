@@ -11,8 +11,8 @@
 ## How it works
 
 1. The workflow's job skips the authors in `skip-authors`, then asks GitHub for an OIDC token for the broker, a WordPress.com endpoint (`POST https://public-api.wordpress.com/wpcom/v2/github-actions/request-reviewers`). It sends `{ "pull_number": 42, "team": "chronos" }`.
-2. The broker checks the token: a `pull_request_target` run of this workflow, pinned to a full commit SHA, on a GitHub-hosted runner, for a pull request to the default branch.
-3. With the org's "Team review requests" app, narrowed to the calling repo, the broker checks that the pull request is the run's own and open. It requests the team's review unless the author is a bot, the team is already requested, or the author is an active member of the team.
+2. The broker checks the token: a `pull_request_target` run of this workflow, pinned to a full commit SHA, on a GitHub-hosted runner, using the calling repo's default-branch copy of its workflow.
+3. With the org's "Team review requests" app, narrowed to the calling repo, the broker checks that the pull request is the run's own (same base and head branch names) and open. Pull requests into any base branch are served, such as a release branch. It requests the team's review unless the author is a bot, the team is already requested, or the author is an active member of the team.
 4. The job prints what the broker did. It never checks out or runs the pull request's code.
 
 Draft pull requests are skipped; the run for `ready_for_review` asks once the draft is ready. Pull requests from forks are served: `pull_request_target` runs the caller's workflow from its default branch, never the fork's.
@@ -22,7 +22,8 @@ Draft pull requests are skipped; the run for `ready_for_review` asks once the dr
 1. The org has a "Team review requests" app (Pull requests write, Members read) that the broker accepts. For the woocommerce org it's `woocommerce-review-requests`.
 2. An org owner adds the repo to the app's repository access ("Only select repositories").
 3. The team has at least read access to the repo, or GitHub refuses the request.
-4. A PR adds the caller:
+4. For a public repo, check that the org's Actions event policy allows `pull_request_target` for the caller's workflow file. GitHub doesn't start a `pull_request_target` run in a public repo without it, and the run fails with `startup_failure`. If the policy names files, keep the caller's file name.
+5. A PR adds the caller:
 
 ```yaml
 name: Request team review
@@ -58,9 +59,8 @@ The broker's refusals carry a code and a request ID. Give the request ID when yo
 
 | Code | HTTP | Meaning |
 | -- | -- | -- |
-| `not_authorized` | 403 | The token wasn't accepted: the caller isn't a `pull_request_target` run of this workflow pinned to a SHA, from an accepted org, or the run isn't on the default branch. The logs on WordPress.com say which. |
+| `not_authorized` | 403 | The token wasn't accepted: the caller isn't a `pull_request_target` run of this workflow pinned to a SHA, from an accepted org, or the run isn't from the default branch. The logs on WordPress.com say which. |
 | `app_not_installed` | 403 | The org's app doesn't have this repo in its repository access. |
-| `base_not_default_branch` | 403 | The pull request isn't to the default branch. |
 | `pull_number_mismatch` | 403 | The pull request isn't the run's own. |
 | `pull_request_not_found` | 422 | No such pull request in this repo. |
 | `pull_request_not_open` | 409 | The pull request was closed before the request. |
