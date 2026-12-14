@@ -24,7 +24,7 @@ permissions: {}
 jobs:
   request:
     name: Request review
-    if: github.event.pull_request.draft == false
+    if: github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -72,7 +72,8 @@ jobs:
             fi
           done
 
-          # Options go to curl on stdin, so tokens never reach the process list.
+          # One line of a curl config. Options go to curl on stdin (`--config -`), so tokens never reach the
+          # process list. Every value is checked before it gets here; this is the last guard.
           conf() {
             if [[ "$2" == *[\"\\[:cntrl:]]* ]]; then
               echo '::error title=Request team review::Refusing a value curl could misread.' >&2
@@ -80,6 +81,8 @@ jobs:
             fi
             printf '%s = "%s"\n' "$1" "$2"
           }
+          # -q must come first: it stops curl reading a .curlrc. No redirects are followed, and nothing but
+          # HTTPS is spoken.
           https() {
             curl -q --config - --globoff --proto '=https' --tlsv1.2 --max-redirs 0 --silent --show-error --connect-timeout 15 "$@"
           }
@@ -108,6 +111,7 @@ jobs:
           while :; do
             attempt=$((attempt + 1))
             oidc_token
+            rm -f "$work/response.json"
             status="$({ conf url "$BROKER_URL"; conf header "Authorization: Bearer $token"; } \
               | https --max-time 60 --max-filesize 65536 \
                 --header 'Content-Type: application/json' --header 'Accept: application/json' --data "$body" \

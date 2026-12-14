@@ -10,7 +10,7 @@
 
 ## How it works
 
-1. The workflow's job skips the authors in `skip-authors`, then asks GitHub for an OIDC token for the broker, a WordPress.com endpoint (`POST https://public-api.wordpress.com/wpcom/v2/github-actions/request-reviewers`). It sends `{ "pull_number": 42, "team": "chronos" }`.
+1. The workflow's job skips bot authors and the authors in `skip-authors`, then asks GitHub for an OIDC token for the broker, a WordPress.com endpoint (`POST https://public-api.wordpress.com/wpcom/v2/github-actions/request-reviewers`). It sends `{ "pull_number": 42, "team": "chronos" }`.
 2. The broker checks the token: a `pull_request_target` run of this workflow, pinned to a full commit SHA, on a GitHub-hosted runner, using the calling repo's default-branch copy of its workflow.
 3. With the org's "Team review requests" app, narrowed to the calling repo, the broker checks that the pull request is the run's own (same base and head branch names) and open. Pull requests into any base branch are served, such as a release branch. It requests the team's review unless the author is a bot, the team is already requested, or the author is an active member of the team.
 4. The job prints what the broker did. It never checks out or runs the pull request's code.
@@ -20,7 +20,7 @@ Draft pull requests are skipped; the run for `ready_for_review` asks once the dr
 ## Onboarding
 
 1. The org has a "Team review requests" app (Pull requests write, Members read) that the broker accepts. For the woocommerce org it's `woocommerce-review-requests`.
-2. An org owner adds the repo to the app's repository access ("Only select repositories").
+2. An org owner adds the repo to the app's repository access. Keep the app on "Only select repositories": on "All repositories" the broker refuses every call with `broker_misconfigured`.
 3. The team has at least read access to the repo, or GitHub refuses the request.
 4. If the team uses auto-assignment, turn on "Only notify requested team members" in its code review settings. Auto-assignment swaps the team for a member, so a later run (on `reopened` or `ready_for_review`) requests the team again beside that member. Without the setting, that notifies every member of the team.
 5. For a public repo, check that the org's Actions event policy allows `pull_request_target` for the caller's workflow file. GitHub doesn't start a `pull_request_target` run in a public repo without it, and the run fails with `startup_failure`. If the policy names files, keep the caller's file name.
@@ -69,7 +69,8 @@ The broker's refusals carry a code and a request ID. Give the request ID when yo
 | `reviewers_rejected` | 422 | GitHub refused to request the team, most often because the team has no access to the repo. |
 | `body_invalid` | 400 | The request wasn't `{ pull_number, team }`. |
 | `temporarily_unavailable` | 503 | GitHub or the broker is having trouble. The job tries three times; re-run it later. |
-| `broker_misconfigured` | 500 | GitHub refused the broker in a way only its setup explains, such as the app missing a permission. Its owners are alerted. |
+| `rate_limited` | 429 | Too many requests from the repo in 10 minutes. Wait a few minutes and re-run. |
+| `broker_misconfigured` | 500 | GitHub refused the broker in a way only its setup explains, such as the app missing a permission or installed on all repositories. Its owners are alerted. |
 
 ## Updating
 
