@@ -9,6 +9,7 @@ This repo is public so that any Automattic repo can call its workflows, whatever
 | Workflow | What it does | Docs |
 | -- | -- | -- |
 | [`private-dependencies.yml`](.github/workflows/private-dependencies.yml) | Downloads a repo's granted private dependencies through the private dependencies broker on WordPress.com, without a stored token, and hands them to later jobs of the same run in an Actions cache. | [docs/private-dependencies.md](docs/private-dependencies.md) |
+| [`request-team-review.yml`](.github/workflows/request-team-review.yml) | Requests a team's review on pull requests from people outside it, through the request reviewers broker on WordPress.com, without a stored token. Callers run it on `pull_request_target`. | [docs/request-team-review.md](docs/request-team-review.md) |
 
 Schemas for config files these workflows read are in [`schemas/`](schemas/).
 
@@ -18,7 +19,7 @@ Schemas for config files these workflows read are in [`schemas/`](schemas/).
 - **Actions pinned to a full commit SHA,** with the version in a comment: `uses: actions/checkout@<40-hex sha> # v7.0.1`. No tags or branches, including for actions from this repo.
 - **Minimal `permissions`.** Set `permissions: {}` at the top of the workflow and grant each job only what it uses.
 - **Privileged jobs run no caller code.** A job that holds `id-token: write`, a secret or any write permission doesn't check out or run the caller's code, scripts, dependencies or artifacts, and runs only on GitHub-hosted runners. Work on caller code goes in a separate job without those permissions.
-- **Reusable only.** Shared workflows here trigger on `workflow_call`. The only others are this repo's own: [`release.yml`](.github/workflows/release.yml), run by hand, and [`ci.yml`](.github/workflows/ci.yml), which lints pull requests. Nothing in this repo uses `pull_request_target` or `workflow_run`.
+- **Reusable only.** Shared workflows here trigger on `workflow_call`. The only others are this repo's own: [`release.yml`](.github/workflows/release.yml), run by hand, and [`ci.yml`](.github/workflows/ci.yml), which lints pull requests. Nothing in this repo uses `pull_request_target` or `workflow_run`; callers of `request-team-review.yml` do, and that workflow never checks out or runs the pull request's code.
 - **Third-party actions need a reason.** Prefer GitHub's own actions (`actions/*`). A third-party action in a privileged job needs a security review.
 - **Callers pin to a full commit SHA:** `uses: Automattic/a8c-workflows/.github/workflows/<file>.yml@<40-hex sha>`. Never `@trunk` or a tag: a branch would let a change here reach every caller with no review on their side. Put the release tag in a comment (`@<sha> # v1.2.0`) so Dependabot can propose bumps.
 - **Callers don't pass `secrets: inherit`.** A workflow here gets only the secrets it declares and the caller passes explicitly.
