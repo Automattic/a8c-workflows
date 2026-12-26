@@ -630,7 +630,7 @@ blocking_steps() {
 		while IFS= read -r line; do
 			repo=$(jq -r .repo <<<"$line")
 			if [[ $repo == "$ALL_PLUGINS" ]]; then
-				echo "- **$repo**: an all-plugins admin opens a pull request that adds this grant to \`privateDependencyGrants\` in its \`$CONFIG\`, and the \`all-plugins-repo-grants\` team reviews it (to ask, $(contact "${ALL_PLUGINS%%/*}")):"
+				echo "- **$repo**: with Maintain or Admin access, open a PR against \`master\` to add this grant to \`privateDependencyGrants\` in \`$CONFIG\`. Otherwise, ask a maintainer to open it. One member of \`all-plugins-repo-grants\` other than the author must approve (to ask, $(contact "${ALL_PLUGINS%%/*}")):"
 			else
 				# In backticks, so the PR body doesn't notify them before anyone asks.
 				if ! owners=$(grants_owners "$repo"); then
