@@ -42,7 +42,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
 - someone can change the branch rulesets' required checks, which get new names.
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
-2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, open the grants PR yourself and ask its grant editors to review it ([All-plugins grants](#all-plugins-grants)).
+2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, follow [All-plugins grants](#all-plugins-grants).
 3. **Ask for the broker's GitHub App on your repo and each dependency.** An org owner adds it. Post on the Systems Requests P2 and cc Quality Ops; for the woocommerce org, also cc `@nerrad`. The script prints the request. The app is only ever installed on selected repositories. It reads contents, metadata and pull requests, and on public repos their Actions settings; it never writes.
 4. **Add `.github/a8c-apps.json` to your repo** and merge it. The broker reads it from the head of the default branch, so a change takes effect only once it merges. Keep any other top-level keys the file already has.
 
@@ -291,11 +291,15 @@ Each grant has exactly one of `release`, `archive` or `slugs`. At most 500 grant
 
 ### All-plugins grants
 
-`woocommerce/all-plugins` holds every Marketplace extension, so its grants name plugin slugs (or release assets, such as `php-stubs.zip`), and the broker never serves an archive of it. Its grants are in its own `.github/a8c-apps.json`, like any dependency's, with two differences:
+`woocommerce/all-plugins` holds every Marketplace extension, so its grants name plugin slugs (or release assets, such as `php-stubs.zip`), and the broker never serves an archive of it. Its grants are in its own `.github/a8c-apps.json`, like any dependency's.
 
-- **Only all-plugins admins can push changes to the file.** The Marketplace build server pushes packages straight to `master` and bypasses its review rule, so an org push rule keeps everyone without the admin role on all-plugins, the build server included, from pushing any change to the grants file. The rule covers every branch and fork, and Automatticians have the admin role. To add a grant, open a PR from a branch and ask the `all-plugins-repo-grants` team to review it. It needs an approval from someone else before it merges.
-- **The broker checks for that push rule,** and for `master` as the default branch, on every request. Without them it serves nothing from all-plugins.
-- **The push rule stops new commits to the file, not merges of existing ones.** A grants commit an admin pushed but nobody approved, such as an open or abandoned grants PR's branch, can still be merged by any writer with someone's approval. Leave approving a PR that changes `.github/a8c-apps.json` to the `all-plugins-repo-grants` team, and delete grants branches that won't merge.
+1. **Propose the grant.** With Maintain or Admin access, push a branch and open a PR against `master`. The `woocommerce/automatticians` team has Maintain here. If you have Write access, ask a maintainer to open the PR or request approval for the blocked push using the link in GitHub's rejection message.
+2. **Get one approval from `@woocommerce/all-plugins-repo-grants`.** The [organization review rule](https://github.com/organizations/woocommerce/settings/rules/28983194) requires this team for changes to `.github/a8c-apps.json`. The author cannot approve their own PR. Changes to the diff dismiss stale approvals, and someone other than the last pusher must approve the latest push.
+3. **Merge the reviewed PR.** Only grants on `master` take effect. Close abandoned PRs and delete their branches.
+
+The Marketplace publisher (`woodeploybot`) bypasses the PR rule to publish packages directly. It has Write access and no bypass on the [grants push rule](https://github.com/organizations/woocommerce/settings/rules/28983173). That rule blocks new grants commits across branches and forks, but does not recheck a merge of existing commits. Keep the publisher out of grants merges.
+
+The broker requires `master` as the default branch, a qualifying organization review rule and an organization push rule that lists the exact grants path with no ignored paths. It cannot verify bypass lists and does not check the team approval itself. Missing required protections make all-plugins downloads unavailable.
 
 ## Looking up a repo ID
 
