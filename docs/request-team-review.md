@@ -1,6 +1,6 @@
 # Request team review
 
-`.github/workflows/request-team-review.yml` asks a team to review pull requests from people outside it. A repo's own workflow calls it on `pull_request_target`. It replaces `woocommerce/.github`'s `plugin-request-external-review.yml` and the stored token that workflow needs, such as `SWW_REVIEW_RELEASE_TOKEN`.
+`.github/workflows/request-team-review.yml` asks a team to review pull requests from people outside it. A repo's own workflow calls it on `pull_request_target`. It replaces the [retired Woo external review workflow](https://github.com/woocommerce/.github/pull/122) (`plugin-request-external-review.yml`) and its stored token, such as `SWW_REVIEW_RELEASE_TOKEN`.
 
 - [How it works](#how-it-works)
 - [Onboarding](#onboarding)

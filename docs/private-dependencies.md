@@ -1,9 +1,11 @@
 # Private dependencies
 
-`.github/workflows/private-dependencies.yml` gives a repo's CI the private dependencies it was granted, without a long-lived token in the repo. It replaces the tokens and secrets CI used to download private dependencies, such as the woocommerce org's `ORG_DOWNLOADS`.
+`.github/workflows/private-dependencies.yml` gives a repo's CI the private dependencies it was granted, without a long-lived token in the repo.
 
 - [How it works](#how-it-works)
 - [Private consumers: onboarding](#private-consumers-onboarding)
+  - [WooCommerce plugins](#woocommerce-plugins)
+  - [Onboarding with the script](#onboarding-with-the-script)
 - [Public consumers](#public-consumers)
 - [Grants](#grants): for owners of a dependency
 - [Looking up a repo ID](#looking-up-a-repo-id)
@@ -25,32 +27,50 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 
 ## Private consumers: onboarding
 
-For any repo; a public one also needs what [Public consumers](#public-consumers) lists. Nothing installs itself: each step is a reviewed change. [The onboarding script](#onboarding-with-the-script) does most of them for you.
+Start with [the onboarding script](#onboarding-with-the-script). Public repos also need the [public consumer checks](#public-consumers).
 
-**What moves:** test CI, meaning runs for `push`, `pull_request`, `schedule` and `workflow_dispatch`. Release and deploy workflows stay as they are, and so does the `ORG_DOWNLOADS` secret they use. Once nothing in a repo uses the secret, an org owner removes the repo from its repository access.
+**Migrating from a secret or token?** Trace how CI passes it through callers, reusable workflows, scripts and Composer. Check for renamed and inherited secrets. If a dependency is public, try installing it without credentials before requesting a grant. Once the broker supplies the private files, remove obsolete secret mappings from both the caller and the reusable workflow.
 
-**In this order:**
+Tests in a release workflow can use the broker on the [supported events](#how-it-works). The GitHub `release` event itself isn't supported. Check release and deploy jobs and Dependabot configuration separately. The broker supplies files to Actions jobs. It can't authenticate a deployment or a Dependabot registry.
 
-1. A PR that adds `.github/a8c-apps.json` (step 4). It changes nothing on its own, so it can merge first.
-2. Changes other people make: the app (step 3), the grants (step 2), and the protection each dependency needs ([Grants](#grants)). They can happen before or after 1 merges. The script lists them, with who makes each.
-3. A separate PR that switches CI (step 5). Its download job fails until 1 and 2 are done. One PR that does both can't pass: the broker reads the config only from the default branch.
+### Updating an existing config
 
-**WooCommerce plugins** use `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml`, which has the jobs in step 5 built in, as [that repo's README](https://github.com/woocommerce/.github#caller-contracts) describes. A plugin on its `plugin-pr-ci.yml` switches to it, and one on its `plugin-cron-ci.yml` switches to `plugin-cron-ci-private-deps.yml` in the same PR. Steps 1 to 4 still apply. A plugin that isn't on the shared workflows yet moves onto them only when all of this holds; otherwise it adds the jobs itself:
+If your repo already uses the broker, edit `privateDependencies` by hand in a config PR. Before merging, confirm the app is installed on each new dependency, its [branch protection and grants](#grants) are in place, and the grant covers the files you need. The broker reads the entire list from the default branch on every request. One unavailable dependency can stop existing CI from downloading any files.
 
-- its PR checks are PHPUnit, E2E, linting and similar tests the shared workflows run, configured through `config.woo` rather than custom steps;
-- whatever its E2E setup does beyond installing plugins fits the shared workflow's hooks (`bin/hooks`);
-- someone can change the branch rulesets' required checks, which get new names.
+### First-time setup
+
+1. Merge a PR with the consumer's `.github/a8c-apps.json` ([setup step 4](#setup-steps)). The broker reads the default branch, so it can't use config added in the PR that switches CI.
+2. In parallel, request app access and grants. Check each dependency's [required protection](#grants). The script lists who needs to do what.
+3. Once both are ready, switch CI in a separate PR. Verify that the tests needing private files actually ran.
+
+### WooCommerce plugins
+
+[Woo's shared workflows](https://github.com/woocommerce/.github#caller-contracts) handle downloads and cache cleanup. Complete steps 1–4 below, then use the appropriate shared workflow in place of the custom jobs in step 5.
+
+| Tests needing private files | Workflow in `woocommerce/.github` |
+| --- | --- |
+| Pull requests | `plugin-pr-ci-private-deps.yml` |
+| Scheduled tests | `plugin-cron-ci-private-deps.yml` |
+| Default branch pushes | `plugin-trunk-ci-private-deps.yml` |
+| Manual Test Runner | `plugin-test-runner-private-deps.yml` |
+| Release E2E | `plugin-release.yml` already uses the broker when needed. Follow [Woo's release retry instructions](https://github.com/woocommerce/.github#updating-the-plugin-callers) for a pinned candidate. |
+
+If you use both PR and cron CI, switch their callers together. Pin each workflow to a full commit SHA from `woocommerce/.github`'s `trunk`. Follow the caller contracts for permissions, E2E hooks and PHPStan stubs. Check for versions used only in scheduled or manual tests. If you set `downloadWorkflows`, include `Automattic/a8c-workflows/.github/workflows/private-dependencies.yml`.
+
+Before moving custom CI to the shared workflows, check whether `config.woo` and `bin/hooks` cover your tests and whether the repo owners can update the required check names. If the shared workflows don't fit, use the jobs in step 5.
+
+### Setup steps
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
 2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, follow [All-plugins grants](#all-plugins-grants).
-3. **Ask for the broker's GitHub App on your repo and each dependency.** An org owner adds it. Post on the Systems Requests P2 and cc Quality Ops; for the woocommerce org, also cc `@nerrad`. The script prints the request. The app is only ever installed on selected repositories. It reads contents, metadata and pull requests, and on public repos their Actions settings; it never writes.
+3. **Ask for the broker's GitHub App on your repo and each dependency.** Post the request printed by the script on the Systems Requests P2 and cc Quality Ops. For the `woocommerce` org, also cc `@nerrad` and `@rtiodev`. An org owner installs the app (`woocommerce-private-deps` for WooCommerce) on selected repositories. It has read-only access to contents, metadata, pull requests and, on public repos, Actions settings.
 4. **Add `.github/a8c-apps.json` to your repo** and merge it. The broker reads it from the head of the default branch, so a change takes effect only once it merges. Keep any other top-level keys the file already has.
 
    ```json
    {
      "privateDependencies": [
        { "repo": "woocommerce/automatewoo", "repoId": 111111111, "release": "gha-dev-build", "asset": "automatewoo.zip" },
-       { "repo": "woocommerce/box-packer", "repoId": 222222222, "archive": "1.4.1" },
+       { "repo": "woocommerce/my-library", "repoId": 222222222, "archive": "1.4.1" },
        { "repo": "woocommerce/all-plugins", "repoId": 444444444, "slugs": ["woocommerce-memberships"] }
      ]
    }
@@ -68,9 +88,9 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
 
    Optional: `downloadWorkflows` replaces the list of workflows allowed to download for your repo. You don't need it to use this workflow. A path in your own repo counts only while an org ruleset requires reviewed PRs on your default branch. That protects the config, not the workflow: the version of that workflow file on any branch or pull request can download, so anyone who can push a branch can run their own code with the files.
 
-5. **Call the workflow** from your CI, once per run, and fan your test jobs out from it. Replace `<sha>` with the full commit SHA of a release tag from this repo, and put the tag in a comment (`@<sha> # v1.0.0`). Never use a commit you only saw in a fork or a pull request. Copy the `uses:` path exactly: the broker compares it case-sensitively.
+5. **For custom CI, call the workflow once per run.** Have the test jobs depend on the download job. Replace `<sha>` with the full commit SHA of a release tag from this repo and put the tag in a comment (`@<sha> # vX.Y.Z`). Never use a commit you only saw in a fork or a pull request. Copy the `uses:` path exactly. The broker compares it case-sensitively.
 
-   The workflow below is an example of the shape, not a file to copy whole. Keep the `deps` and `cleanup` jobs as they are, apart from `<sha>`. The `test` job stands in for your own jobs.
+   The workflow below is an example of the shape, not a file to copy whole. Use the release pin in `deps` and list all jobs that use the files in `cleanup.needs`. The `test` job stands in for your own jobs.
 
    ```yaml
    name: Tests
@@ -82,12 +102,12 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
    permissions: {}
 
    jobs:
-     # Keep as is. Replace only <sha>.
+     # Replace <sha> and vX.Y.Z with the release commit and tag.
      deps:
        name: Private dependencies
        permissions:
          id-token: write
-       uses: Automattic/a8c-workflows/.github/workflows/private-dependencies.yml@<sha>
+       uses: Automattic/a8c-workflows/.github/workflows/private-dependencies.yml@<sha> # vX.Y.Z
 
      # Example: your own test jobs. Each one that needs the files keeps `needs: deps` and the cache restore step.
      test:
@@ -105,17 +125,16 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
              key: ${{ needs.deps.outputs.cache-key }}
              path: ${{ runner.temp }}/private-dependencies
              fail-on-cache-miss: true
-         # Example: unpacks the box-packer archive from the config above. Use your own entries' paths
-         # (see "What's in the cache" below).
-         - run: unzip -q "$RUNNER_TEMP/private-dependencies/woocommerce/box-packer/archives/1.4.1.zip" -d "$RUNNER_TEMP/box-packer"
+         # Unpack the example tag archive. Use the path for your dependency.
+         - run: unzip -q "$RUNNER_TEMP/private-dependencies/woocommerce/my-library/archives/1.4.1.zip" -d "$RUNNER_TEMP/my-library"
          # ... your tests
 
      # Keep as is, with every job that uses the files in `needs`.
      # Deletes this run's private dependencies cache once the tests are done, and any that earlier runs left
      # behind. Without it a cache stays until GitHub evicts it, a week after its last use. A pull request run
      # (ref refs/pull/…) keeps its cache when a job that uses it failed or was cancelled, so "Re-run failed jobs"
-     # can restore it; every other run deletes it whatever happened. The job fails when this run's cache can't
-     # be deleted, so a leftover shows.
+     # can restore it; every other run deletes it whatever happened. A missing cache counts as deleted. Any other
+     # error deleting this run's cache fails the job.
      cleanup:
        needs: [deps, test]
        if: >-
@@ -130,13 +149,24 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
              GH_TOKEN: ${{ github.token }}
              KEY: ${{ needs.deps.outputs.cache-key }}
            run: |
+             delete_cache() {
+               local error
+               if error=$(gh api --silent --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches$1" 2>&1); then
+                 return 0
+               fi
+               # A previous attempt may have already deleted this cache.
+               [[ $error == *'(HTTP 404)' ]] && return 0
+               printf '%s\n' "$error" >&2
+               return 1
+             }
+
              deleted=0
-             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" || deleted=$?
+             delete_cache "?key=$KEY" || deleted=1
              # Older than 6 hours: past the window for Re-run failed jobs.
-             gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json key,createdAt \
-               --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
-               while read -r old; do
-                 gh cache delete "$old" --repo "$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache $old."
+             gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json id,createdAt \
+               --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .id' |
+               while read -r id; do
+                 delete_cache "/$id" || echo "::warning::Couldn't delete the old cache $id."
                done || echo "::warning::Couldn't list old caches to delete."
              exit "$deleted"
    ```
@@ -150,7 +180,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
    - Keep the files, the ZIPs and anything you unpack from them, outside the workspace, under `${{ runner.temp }}`. If a tool needs one in the workspace, use a gitignored folder (see wp-env below). Never upload them as an artifact or save them to another cache. Anyone who can read the repo can download an artifact.
    - The cache has no download in the UI or the API: only workflow runs in your repo can restore it. A run can restore caches saved on its own ref and on the default branch, so a cache saved by a default-branch run (`push`, `schedule`, a dispatch on trunk) is open to every branch's runs until cleanup deletes it. Keep the cleanup job.
    - Keep fork pull request workflows off for private repos (the org's Actions setting). With them on, anyone who can read the repo could fork it, and their pull request's workflow could restore caches saved on its base branch.
-   - When a job that uses the files fails in a pull request run, rerun it with **Re-run failed jobs** within 6 hours: the run keeps its cache for that, and a later cleanup deletes it. Rerun anything else with **Re-run all jobs**: its cache is gone.
+   - For the custom jobs above, use **Re-run failed jobs** within 6 hours if a job using the files fails on a pull request. Use **Re-run all jobs** for other failures. Shared workflows have their own retry instructions.
    - Before you make a private repo public, delete its `private-dependencies-*` caches under Actions > Caches.
 
    **wp-env** mounts plugins from paths in its config, and takes absolute paths but not local ZIP files. Unzip each plugin under `$RUNNER_TEMP` and point an untracked `.wp-env.override.json` at it, so the files stay out of the workspace:
@@ -165,7 +195,7 @@ For any repo; a public one also needs what [Public consumers](#public-consumers)
 
 ### Onboarding with the script
 
-[`bin/private-dependencies-onboard`](../bin/private-dependencies-onboard) runs from a clone of this repo and needs `gh` and `jq`. `prepare` needs write access to the repo you onboard; `discover` only reads it.
+[`bin/private-dependencies-onboard`](../bin/private-dependencies-onboard) runs from a clone of this repo with `jq` and an authenticated GitHub CLI (`gh`). `discover` only reads the repo. `prepare` checks for write access even with `--dry-run`.
 
 Start with `discover`, to work out what to list:
 
@@ -179,22 +209,24 @@ It reads your default branch's `.github/` (workflows, actions, scripts), `bin/` 
 - **Composer packages installed from private repos:** a release asset or tag archive can often take their place, through a Composer `path` repository;
 - **repo names built at run time,** such as `repository: ${{ matrix.repo }}`, to work out and check by hand;
 - **checkouts, clones, file reads and branch archives** the broker can't replace. [Report them](#reporting-a-problem), so we know what it should support next;
-- **fetches in workflows that don't use `ORG_DOWNLOADS`,** with another token or none. Release and deploy workflows stay as they are. For the rest, check whether test CI needs what they fetch, and whether the broker serves it another way, such as a plugin package from `all-plugins`.
+- **fetches in workflows that don't name `ORG_DOWNLOADS`.** Check what the caller passes and whether the job still needs private files. A reusable workflow can inherit secrets.
 
-It also lists the lines that use `ORG_DOWNLOADS`, as `prepare` does: every one in your workflows and actions, and those code search finds elsewhere, which can miss some. A line that hands the token to a script outside the files it reads, such as one in `tests/`, leads to fetches it didn't see: read that script yourself.
+`discover` and `prepare` also search for the specific secret name `ORG_DOWNLOADS`. If your CI uses a different name, search for it separately. The script reads workflow and action YAML directly and uses code search elsewhere. Search can miss files. Follow any references to scripts outside the scan, such as helpers in `tests/`.
 
 It leaves out public repos, which need no token, and comment lines. It misses commands split over several lines and some names built at run time, such as with `format()`.
 
-Then name the dependencies to `prepare`:
+Substitute your repo and the private files you need. Start with a dry run.
 
 ```sh
-bin/private-dependencies-onboard prepare woocommerce/my-plugin \
+bin/private-dependencies-onboard prepare woocommerce/my-plugin --dry-run \
   --release woocommerce/automatewoo gha-dev-build automatewoo.zip \
-  --archive woocommerce/box-packer 1.4.1 \
+  --archive woocommerce/my-library 1.4.1 \
   --slugs woocommerce/all-plugins woocommerce-memberships
 ```
 
-Run it with `--dry-run` first. `prepare` looks up each repo ID, then:
+Review the output, then repeat without `--dry-run` to open the config PR. If `privateDependencies` already exists, `prepare` stops. Follow the [instructions for existing consumers](#updating-an-existing-config) before merging your changes. After the config PR merges, run `guide` against the updated config.
+
+**What `prepare` does**
 
 1. **Checks your default branch's protection,** and warns if any of these is missing. The broker doesn't need it to serve your repo, but it keeps your config and workflows reviewed. A repo or org ruleset counts; classic branch protection doesn't.
    - One ruleset that requires pull requests. In the woocommerce org: with code owner review and stale approvals dismissed. Elsewhere: with at least one approval, stale approvals dismissed, approval of the latest push and code owner review. The message lists what the closest ruleset lacks.
@@ -202,23 +234,25 @@ Run it with `--dry-run` first. `prepare` looks up each repo ID, then:
 
    When no ruleset does, an owner of your org adds the repo to an org ruleset that requires this; don't add one yourself. Who can bypass a ruleset is for org owners to keep in check; the script doesn't check it. Add missing `CODEOWNERS` lines in the PR `prepare` opens (step 2), not a separate one: GitHub asks for review only from the code owners on the base branch, so lines that land with the config need no review from the teams they add (unless the base branch's `CODEOWNERS` already names them for those files), while a later config change would.
    For a public repo it also stops unless fork pull request workflows need approval from every external contributor (a repo admin has to run it then), and warns about outside collaborators and default-branch workflows that outsiders can trigger ([Public consumers](#public-consumers)).
-2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. `--dry-run` prints the file instead. Fill in your repo's pull request template and labels before you mark it ready. The branch is always `add/private-dependencies`: if an earlier run left one, the script stops before anything else and says how to recover.
+2. **Opens a draft PR** that adds `privateDependencies` to `.github/a8c-apps.json`. `--dry-run` prints the file instead. Fill in your repo's pull request template and labels before you mark it ready. The branch is always `add/private-dependencies`: if an earlier run left one, you can still use `--dry-run` and update the existing PR.
 3. **Prints what others have to do before CI can download,** in the PR too, each with who does it: merging this PR, the app request to post, each dependency's grant with the code owners of its grants file, and each dependency the broker would refuse for its protection. A dependency whose protection passes gets an `OK` line instead.
-4. **Prints how to use the files in CI,** in the PR too: the `deps` and `cleanup` jobs pinned to the latest release, the path of each file in the cache, every line in your repo that uses `ORG_DOWNLOADS`, the reusable workflows a job passes it to, and workflows that also run on events the broker refuses. For a `woocommerce` repo it points you to `woocommerce/.github`'s `plugin-pr-ci-private-deps.yml` and `plugin-cron-ci-private-deps.yml`: instead of the jobs when your CI calls its `plugin-pr-ci.yml` or `plugin-cron-ci.yml`, and ahead of them when it doesn't.
+4. **Prints instructions for a separate CI PR.** For [WooCommerce plugins](#woocommerce-plugins), the script looks for the standard `uses:` lines for `plugin-pr-ci.yml` and `plugin-cron-ci.yml` on the default branch. If it finds either, it suggests the corresponding `-private-deps.yml` variants. Otherwise it prints example download, restore and cleanup steps for custom CI, file paths, and any reusable calls or unsupported events it finds. Check trunk, manual and release callers yourself. The script doesn't edit workflow files.
 
-Then:
+For custom CI, check the generated pin against the [published releases](https://github.com/Automattic/a8c-workflows/releases). If the latest release lookup fails, the script falls back to a commit marked `# trunk`. Resolve the lookup error and rerun before copying that example.
+
+**After the config PR**
 
 - `bin/private-dependencies-onboard request-app woocommerce/my-plugin` prints the app request again. It lists every repo, because it can't tell which ones have the app already. Org owners also get the app's settings page, to add the repos themselves.
 - `bin/private-dependencies-onboard guide woocommerce/my-plugin` prints the CI steps again, from your repo's config.
 
-**Using an agent?** Point it at this page and have it run the script, `discover` first. When the script stops, that's a reason to ask, not to edit around it. Pass its warnings on to the repo's owners. Don't change settings, rulesets, app installations or other repos (grants included), even with the access to: list what's needed and who has to do it, from the script's output.
+**Using an agent?** Point it at this guide and, for Woo plugins, [the shared workflow caller contracts](https://github.com/woocommerce/.github#caller-contracts). Ask it to run `discover`, trace the downloads through scripts and hooks, then preview the config with `--dry-run` for the dependencies still needed. Have it report any blockers and warnings, who can grant access and what to change in the separate CI PR. If the script stops, ask the repo owners for help. Leave settings, rulesets, app installations and other repos (including grants) to their owners.
 
 ### Inputs and outputs
 
 | | Name | Default | |
 | -- | -- | -- | -- |
 | Input | `cache-key-prefix` | `private-dependencies` | Prefix of the cache key: 1 to 64 letters, digits, `.`, `_` and `-`. Don't save your own caches as `<prefix>-<number>-<number>`. |
-| Output | `cache-key` | | The cache key: `<prefix>-<run ID>-<run attempt>`. Caches can't be overwritten, so each run and attempt gets its own. Empty when the job failed before saving the cache, such as when the broker refused the request, so `cleanup` skips. |
+| Output | `cache-key` | | The cache key: `<prefix>-<run ID>-<run attempt>`. A key alone doesn't confirm the cache was saved. Caches can't be overwritten, so each run and attempt gets its own. Empty when the job failed before saving the cache, such as when the broker refused the request, so `cleanup` skips. |
 
 ### What's in the cache
 
@@ -315,7 +349,7 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 
 | Code | What it means | What to do |
 | -- | -- | -- |
-| `not_authorized` | The request was refused before your repo was verified. Deliberately vague. | First check that the broker's app is installed on your repo: until it is, every run gets this. An org owner can see it; otherwise ask, as in [onboarding](#private-consumers-onboarding) step 3. Then check that you call the workflow pinned to a full commit SHA, from a `push`, `pull_request`, `schedule` or `workflow_dispatch` event, on a GitHub-hosted runner. Pull requests from forks, `merge_group`, `pull_request_review`, `pull_request_target` and `workflow_run` are always refused. If all of that holds, ask the broker's owners, with the request ID. |
+| `not_authorized` | The request was refused before your repo was verified. Deliberately vague. | First check that the broker's app is installed on your repo: until it is, every run gets this. An org owner can see it; otherwise ask, as in [setup](#setup-steps) step 3. Then check that you call the workflow pinned to a full commit SHA, from a `push`, `pull_request`, `schedule` or `workflow_dispatch` event, on a GitHub-hosted runner. Pull requests from forks, `merge_group`, `pull_request_review`, `pull_request_target` and `workflow_run` are always refused. If all of that holds, ask the broker's owners, with the request ID. |
 | `temporarily_unavailable` | The broker couldn't reach GitHub. | The workflow tries twice more on its own. If it still fails, rerun the job. |
 | `rate_limited` | Too many requests from your repo or run. | Wait a few minutes and rerun. |
 | `config_missing` | Your default branch has no `.github/a8c-apps.json`. | Add one ([onboarding](#private-consumers-onboarding)) and merge it. |
@@ -330,6 +364,8 @@ The job fails on any refusal and prints the broker's `code`, `message` and reque
 | `method_not_allowed`, `body_invalid` | The request was malformed. | A bug in this workflow: tell its owners. |
 
 ### From the workflow
+
+For Woo's shared workflows, follow [their retry instructions](https://github.com/woocommerce/.github#updating-the-plugin-callers). In particular, once Publish release pins a candidate, it rejects **Re-run all jobs**. The retry advice below applies to the custom jobs in this guide.
 
 | Message | What to do |
 | -- | -- |

@@ -244,7 +244,7 @@ check_protection() {
 			echo "  An owner of the $org org adds $repo to an org ruleset that requires this. If you're an agent, ask; don't add a ruleset yourself. To ask, $(contact "$org")." >&2
 		fi
 		if printf '%s\n' "${problems[@]}" | grep -qi codeowners; then
-			echo "  Add the CODEOWNERS lines in the draft PR this opens (branch $BRANCH), not a separate one: GitHub asks only the base branch's code owners to review, so lines that land with the config need no review from the teams they add, unless the base branch's CODEOWNERS already names them for those files." >&2
+			echo "  Add the CODEOWNERS lines in the config PR (branch $BRANCH), not a separate one: GitHub asks only the base branch's code owners to review, so lines that land with the config need no review from the teams they add, unless the base branch's CODEOWNERS already names them for those files." >&2
 		fi
 		echo "  More: $DOCS#onboarding-with-the-script" >&2
 		return
@@ -275,18 +275,23 @@ check_public() {
 ' "warning: outsiders can trigger these, and they can restore $branch's caches. Make sure none runs code from a pull request or a comment, on $branch or any other branch:" "${targets[@]/#/  }" >&2
 }
 
-# Prints "<sha> <comment>" for the download workflow: the latest release, or trunk's head before the first one.
+# Prints "<sha> <comment>" for the download workflow: the latest release, or trunk's head if the lookup fails.
 workflow_pin() {
 	local sha=${1:-} tag
 	if [[ -z $sha ]]; then
-		if tag=$(api "repos/$WORKFLOW_REPO/releases/latest" -q .tag_name); then
-			sha=$(gh api "repos/$WORKFLOW_REPO/commits/$tag" -q .sha)
+		if tag=$(api "repos/$WORKFLOW_REPO/releases/latest" -q .tag_name) &&
+			[[ -n $tag && $tag != null ]] &&
+			sha=$(api "repos/$WORKFLOW_REPO/commits/$tag" -q .sha) &&
+			[[ $sha =~ ^[0-9a-f]{40}$ ]]; then
 			echo "$sha $tag"
 			return
 		fi
-		sha=$(gh api "repos/$WORKFLOW_REPO/commits/trunk" -q .sha)
+		echo "warning: Could not look up the latest release of $WORKFLOW_REPO. Falling back to a trunk commit. Verify the release pin before using it." >&2
+		sha=$(api "repos/$WORKFLOW_REPO/commits/trunk" -q .sha) || sha=''
+		[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "can't resolve trunk in $WORKFLOW_REPO to a commit."
+	else
+		[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "--workflow-sha takes a full 40-character commit SHA."
 	fi
-	[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "--workflow-sha takes a full 40-character commit SHA."
 	# GitHub resolves commits that only exist in a fork; only accept one on trunk.
 	[[ $(api "repos/$WORKFLOW_REPO/compare/$sha...trunk" -q .status) =~ ^(ahead|identical)$ ]] ||
 		die "$sha isn't on $WORKFLOW_REPO's trunk."
@@ -441,11 +446,11 @@ woo_guide() {
 	echo
 	n=$((n + 1))
 	if [[ -n $lines ]]; then
-		echo "$n. Stop passing \`ORG_DOWNLOADS\` to them. Keep the secret: other workflows still use it until they move to the broker too. Once none do, an owner of the woocommerce org removes the repo from the secret's repository access. It appears in:"
+		echo "$n. Check what each \`ORG_DOWNLOADS\` reference downloads:"
 		echo
 		fenced <<<"$lines"
 	else
-		echo "$n. Nothing in the repo mentions \`ORG_DOWNLOADS\`. An owner of the woocommerce org can remove the repo from the secret's repository access."
+		echo "$n. No \`ORG_DOWNLOADS\` references found. Check scripts and inherited secrets too."
 	fi
 	echo
 	echo "More: $DOCS#private-consumers-onboarding"
@@ -455,13 +460,21 @@ woo_guide() {
 guide() {
 	local repo=$1 branch=$2 entries=$3 sha=$4 comment=$5 lines path text call reusable='' refused='' events callers own
 	lines=$(org_downloads_lines "$repo" "$branch") || die "can't read $repo's files on $branch to look for ORG_DOWNLOADS."
+	echo "If CI uses a secret or token for downloads, trace it through callers, reusable workflows, scripts and Composer. Once the broker supplies the files, remove obsolete secret mappings at both ends of each workflow call."
+	echo
+	echo "This guide checks for \`ORG_DOWNLOADS\` by name. Check for other names and inherited secrets yourself."
+	echo
 	if [[ ${repo%%/*} == woocommerce ]]; then
+		echo "Check releases, deployments and Dependabot configuration separately."
+		echo
+		echo "For Woo's shared workflows, see $WOO_README. Check trunk (\`plugin-trunk-ci-private-deps.yml\`), manual tests (\`plugin-test-runner-private-deps.yml\`) and release E2E (\`plugin-release.yml\`) in addition to PR and cron CI."
+		echo
 		callers=$(woo_ci_callers "$repo" "$branch")
 		if [[ -n $callers ]]; then
 			woo_guide "$(sed -n 's/^pr //p' <<<"$callers")" "$(sed -n 's/^cron //p' <<<"$callers")" "$lines"
 			return
 		fi
-		echo "WooCommerce plugins get their private dependencies through \`woocommerce/.github\`'s shared pull request CI, \`${WOO_PR_CI%.yml}-private-deps.yml\`, which has the jobs below built in. $repo doesn't call \`$WOO_PR_CI\` yet: move its pull request CI onto the private-deps variant if you can ($WOO_README). Otherwise, add the jobs yourself:"
+		echo "If Woo's shared workflows fit, use \`plugin-pr-ci-private-deps.yml\` and \`plugin-cron-ci-private-deps.yml\` for PR and scheduled tests. They include download and cleanup. Use the jobs below only for custom CI."
 		echo
 	fi
 	own=$(tr '[:upper:]' '[:lower:]' <<<"$repo")
@@ -508,13 +521,24 @@ cleanup:
         GH_TOKEN: \${{ github.token }}
         KEY: \${{ needs.deps.outputs.cache-key }}
       run: |
+        delete_cache() {
+          local error
+          if error=\$(gh api --silent --method DELETE "repos/\$GITHUB_REPOSITORY/actions/caches\$1" 2>&1); then
+            return 0
+          fi
+          # A previous attempt may have already deleted this cache.
+          [[ \$error == *'(HTTP 404)' ]] && return 0
+          printf '%s\\n' "\$error" >&2
+          return 1
+        }
+
         deleted=0
-        gh cache delete "\$KEY" --repo "\$GITHUB_REPOSITORY" || deleted=\$?
+        delete_cache "?key=\$KEY" || deleted=1
         # Older than 6 hours: past the window for Re-run failed jobs.
-        gh cache list --repo "\$GITHUB_REPOSITORY" --key "\${KEY%-*-*}-" --limit 100 --json key,createdAt \\
-          --jq '.[] | select((.createdAt | sub("\\\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
-          while read -r old; do
-            gh cache delete "\$old" --repo "\$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache \$old."
+        gh cache list --repo "\$GITHUB_REPOSITORY" --key "\${KEY%-*-*}-" --limit 100 --json id,createdAt \\
+          --jq '.[] | select((.createdAt | sub("\\\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .id' |
+          while read -r id; do
+            delete_cache "/\$id" || echo "::warning::Couldn't delete the old cache \$id."
           done || echo "::warning::Couldn't list old caches to delete."
         exit "\$deleted"
 EOF
@@ -541,11 +565,11 @@ EOF
 		| "$RUNNER_TEMP/private-dependencies/\(.)"' <<<"$entries" | fenced
 	echo
 	if [[ -n $lines ]]; then
-		echo "3. Change what downloads them with \`ORG_DOWNLOADS\` today to use those files, in test CI only (step 5). It appears in:"
+		echo "3. Replace private downloads with the files above. Check these \`ORG_DOWNLOADS\` references:"
 		echo
 		fenced <<<"$lines"
 	else
-		echo "3. Change what downloads them today to use those files. Nothing in $repo mentions \`ORG_DOWNLOADS\`."
+		echo "3. Use the files above instead of downloading them again. No \`ORG_DOWNLOADS\` references found in $repo."
 	fi
 	if [[ -n $reusable ]]; then
 		echo
@@ -555,16 +579,16 @@ EOF
 	fi
 	if [[ -n $refused ]]; then
 		echo
-		echo "   These workflows also run on events the broker refuses, so those runs can't download. Keep the jobs that need the files off those events, or leave them as they are:"
+		echo "   These workflows also run on events the broker refuses. Keep the jobs that need the files off those events:"
 		echo
 		fenced <<<"$refused"
 	fi
 	echo
-	echo "   A script that skips files already in place can be fed by unzipping these files where it looks first. The broker can't replace the token for anything else, such as cloning a branch or installing private packages."
+	echo "   Unpack files where your scripts expect them. For Composer, unpack a release asset or tag archive into a \`path\` repository. The broker can't authenticate a clone or registry."
 	echo
 	echo "4. Keep \`id-token: write\` on \`deps\` only, and don't pass \`secrets: inherit\`. Your own jobs' permissions are up to you: the broker doesn't check them. Keep the files, the ZIPs and anything you unpack from them, under \`\$RUNNER_TEMP\`. If a tool needs one in the workspace, use a gitignored folder. Never put them in a path you cache or upload."
 	echo
-	echo "5. Move test CI only: runs for \`push\`, \`pull_request\`, \`schedule\` and \`workflow_dispatch\`. Leave release and deploy workflows as they are, and keep the \`ORG_DOWNLOADS\` secret for them. Once nothing in the repo uses it, an org owner removes the repo from the secret's repository access."
+	echo "5. Run download jobs only on \`push\`, \`pull_request\` (same repo), \`schedule\` or \`workflow_dispatch\`. Verify the tests ran with the private files."
 	echo
 	echo "More: $DOCS#private-consumers-onboarding"
 }
@@ -597,7 +621,7 @@ $(jq -r --arg o "$2" 'select(.org == $o) | "- \(.repo)"' <<<"$4")
 
 $1 is moving to the private dependencies broker ($DOCS). The app only reads contents, metadata, pull requests and, on public repos, their Actions settings. It never writes.
 
-cc Quality Ops$([[ $2 != woocommerce ]] || echo ', @nerrad')
+cc Quality Ops$([[ $2 != woocommerce ]] || echo ', @nerrad, @rtiodev')
 EOF
 }
 
@@ -623,7 +647,7 @@ blocking_steps() {
 				echo "- **$(jq -r --arg o "$org" 'select(.org == $o) | .repo' <<<"$repos" | paste -sd, -)**: the broker doesn't serve the $org org. Remove these entries, or ask the broker's owners about the org."
 				continue
 			}
-			echo "- **The broker's GitHub App on the $org repos below**: an owner of the $org org adds it. Repos that have it already need nothing, but nothing here can tell which. To ask, $(contact "$org"):"
+			echo "- **The broker's GitHub App on the $org repos below**: an owner of the $org org adds it. The script can't tell which repos already have the app. Post this request on the Systems Requests P2."
 			echo
 			app_request_text "$consumer" "$org" "$slug" "$repos" | fenced
 		done
@@ -710,7 +734,8 @@ prepare() {
 	existing=$(file_at "$consumer" "$CONFIG" "$branch")
 	if [[ -n $existing ]]; then
 		jq -e 'type == "object"' <<<"$existing" >/dev/null 2>&1 || die "$consumer's $CONFIG isn't a JSON object. Fix it first."
-		jq -e 'has("privateDependencies") | not' <<<"$existing" >/dev/null || die "$consumer's $CONFIG already has privateDependencies. Edit it by hand."
+		jq -e 'has("privateDependencies") | not' <<<"$existing" >/dev/null ||
+			die "$consumer's $CONFIG already has privateDependencies. Edit it by hand. Confirm app installation, branch protection and grants for the requested files before merging. One unavailable dependency can break existing CI."
 	else
 		existing='{}'
 	fi
@@ -737,9 +762,9 @@ prepare() {
 			-f content="$(printf '%s\n' "$config" | base64 | tr -d '\n')" ${config_sha:+-f sha="$config_sha"} >/dev/null
 		body=$(
 			cat <<EOF
-Gets this repo's private dependencies from the private dependencies broker instead of the \`ORG_DOWNLOADS\` token ($DOCS).
+This PR lists the files this repo needs from the private dependencies broker ($DOCS).
 
-\`$CONFIG\` lists the files this repo downloads. It changes nothing on its own: nothing uses the files yet. Merge it first. The broker reads it only from \`$branch\`, so a PR that also switches CI can't pass its checks.
+Merge \`$CONFIG\` first. The broker reads it only from \`$branch\`, so switch CI in a separate PR.
 
 ## Before CI can download
 
@@ -890,7 +915,7 @@ discover() {
 			continue
 		fi
 		text=$(gh api "repos/$repo/git/blobs/$sha" -q '.content | gsub("\n"; "") | @base64d' 2>/dev/null | LC_ALL=C tr -d '\000') || die "can't read $path on $branch."
-		# A workflow that never names ORG_DOWNLOADS can't hand it to anything it runs.
+		# Group workflows without a visible ORG_DOWNLOADS reference separately. A caller may pass it under another name.
 		[[ ! $path =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] || grep -Eq 'ORG_DOWNLOADS|secrets\[' <<<"$text" || no_token+="$path|"
 		refs+=$(repo_refs <<<"$text" | awk -F '\t' -v p="$path" '$3 != "" { print $1 "\t" p ":" $2 "\t" $3 }')$'\n'
 	done <<<"$files"
@@ -946,7 +971,7 @@ discover() {
 		echo "Downloads the broker can serve, to name to prepare as --release, --archive or --slugs. Check each: what"
 		echo "does it fetch, and does CI still need it?"
 		group "$downloads"
-	else
+	elif [[ -z $elsewhere ]]; then
 		echo "Found no download from a private repo that the broker can serve."
 	fi
 	if [[ -n $packages ]]; then
@@ -968,9 +993,8 @@ discover() {
 	fi
 	if [[ -n $elsewhere ]]; then
 		echo
-		echo "In workflows that don't use ORG_DOWNLOADS: they use another token, or none. Release and deploy workflows stay as"
-		echo "they are. Check the rest: if test CI needs what one fetches, see whether the broker serves it another way, such"
-		echo "as a plugin package from $ALL_PLUGINS or a release asset, and name that to prepare:"
+		echo "These workflows don't name ORG_DOWNLOADS. Check callers for renamed or inherited secrets. If tests need"
+		echo "private files, look for a release asset, tag archive or plugin package from $ALL_PLUGINS:"
 		group "$elsewhere"
 	fi
 	if lines=$(org_downloads_lines "$repo" "$branch"); then
@@ -995,7 +1019,7 @@ discover() {
 	[[ $unchecked -eq 0 ]] || { echo; echo "Couldn't check whether $unchecked of these repos are public (GitHub didn't answer). Run discover again."; }
 	[[ $public -eq 0 ]] || echo "Left out $public places that fetch from public repos, which need no token."
 	echo
-	echo "Only .github/, bin/ and those composer.json files are read. Then: bin/private-dependencies-onboard prepare $repo --dry-run <dependency>..."
+	echo "The download scan covers .github/, bin/ and those composer.json files. Then: bin/private-dependencies-onboard prepare $repo --dry-run <dependency>..."
 }
 
 # gh's login token can't add repos to an app installation, so this only asks.
@@ -1030,7 +1054,7 @@ request_app() {
 	fi
 	for org in "${orgs[@]}"; do
 		echo
-		echo "To ask, $(contact "$org"):"
+		echo "Post this request on the Systems Requests P2:"
 		echo
 		app_request_text "$consumer" "$org" "$(app_slug "$org")" "$repos"
 	done
