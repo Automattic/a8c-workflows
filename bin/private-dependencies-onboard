@@ -279,15 +279,19 @@ check_public() {
 workflow_pin() {
 	local sha=${1:-} tag
 	if [[ -z $sha ]]; then
-		if tag=$(api "repos/$WORKFLOW_REPO/releases/latest" -q .tag_name); then
-			sha=$(gh api "repos/$WORKFLOW_REPO/commits/$tag" -q .sha)
+		if tag=$(api "repos/$WORKFLOW_REPO/releases/latest" -q .tag_name) &&
+			[[ -n $tag && $tag != null ]] &&
+			sha=$(api "repos/$WORKFLOW_REPO/commits/$tag" -q .sha) &&
+			[[ $sha =~ ^[0-9a-f]{40}$ ]]; then
 			echo "$sha $tag"
 			return
 		fi
 		echo "warning: Could not look up the latest release of $WORKFLOW_REPO. Falling back to a trunk commit. Verify the release pin before using it." >&2
-		sha=$(gh api "repos/$WORKFLOW_REPO/commits/trunk" -q .sha)
+		sha=$(api "repos/$WORKFLOW_REPO/commits/trunk" -q .sha) || sha=''
+		[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "can't resolve trunk in $WORKFLOW_REPO to a commit."
+	else
+		[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "--workflow-sha takes a full 40-character commit SHA."
 	fi
-	[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "--workflow-sha takes a full 40-character commit SHA."
 	# GitHub resolves commits that only exist in a fork; only accept one on trunk.
 	[[ $(api "repos/$WORKFLOW_REPO/compare/$sha...trunk" -q .status) =~ ^(ahead|identical)$ ]] ||
 		die "$sha isn't on $WORKFLOW_REPO's trunk."
