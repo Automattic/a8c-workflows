@@ -129,8 +129,8 @@ Before moving custom CI to the shared workflows, check whether `config.woo` and 
      # Deletes this run's private dependencies cache once the tests are done, and any that earlier runs left
      # behind. Without it a cache stays until GitHub evicts it, a week after its last use. A pull request run
      # (ref refs/pull/…) keeps its cache when a job that uses it failed or was cancelled, so "Re-run failed jobs"
-     # can restore it; every other run deletes it whatever happened. The job fails when this run's cache can't
-     # be deleted, so a leftover shows.
+     # can restore it; every other run deletes it whatever happened. A missing cache counts as deleted. Any other
+     # error deleting this run's cache fails the job.
      cleanup:
        needs: [deps, test]
        if: >-
@@ -145,13 +145,24 @@ Before moving custom CI to the shared workflows, check whether `config.woo` and 
              GH_TOKEN: ${{ github.token }}
              KEY: ${{ needs.deps.outputs.cache-key }}
            run: |
+             delete_cache() {
+               local error
+               if error=$(gh api --silent --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches$1" 2>&1); then
+                 return 0
+               fi
+               # A previous attempt may have already deleted this cache.
+               [[ $error == *'(HTTP 404)' ]] && return 0
+               printf '%s\n' "$error" >&2
+               return 1
+             }
+
              deleted=0
-             gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" || deleted=$?
+             delete_cache "?key=$KEY" || deleted=1
              # Older than 6 hours: past the window for Re-run failed jobs.
-             gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json key,createdAt \
-               --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .key' |
-               while read -r old; do
-                 gh cache delete "$old" --repo "$GITHUB_REPOSITORY" || echo "::warning::Couldn't delete the old cache $old."
+             gh cache list --repo "$GITHUB_REPOSITORY" --key "${KEY%-*-*}-" --limit 100 --json id,createdAt \
+               --jq '.[] | select((.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601) < now - 21600) | .id' |
+               while read -r id; do
+                 delete_cache "/$id" || echo "::warning::Couldn't delete the old cache $id."
                done || echo "::warning::Couldn't list old caches to delete."
              exit "$deleted"
    ```
