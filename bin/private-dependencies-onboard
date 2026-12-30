@@ -446,7 +446,7 @@ woo_guide() {
 	echo
 	n=$((n + 1))
 	if [[ -n $lines ]]; then
-		echo "$n. Remove obsolete \`ORG_DOWNLOADS\` mappings from callers and reusable workflows. Check what each reference downloads:"
+		echo "$n. Check what each \`ORG_DOWNLOADS\` reference downloads:"
 		echo
 		fenced <<<"$lines"
 	else
@@ -460,8 +460,12 @@ woo_guide() {
 guide() {
 	local repo=$1 branch=$2 entries=$3 sha=$4 comment=$5 lines path text call reusable='' refused='' events callers own
 	lines=$(org_downloads_lines "$repo" "$branch") || die "can't read $repo's files on $branch to look for ORG_DOWNLOADS."
+	echo "If CI uses a secret or token for downloads, trace it through callers, reusable workflows, scripts and Composer. Once the broker supplies the files, remove obsolete secret mappings at both ends of each workflow call."
+	echo
+	echo "This guide checks for \`ORG_DOWNLOADS\` by name. Check for other names and inherited secrets yourself."
+	echo
 	if [[ ${repo%%/*} == woocommerce ]]; then
-		echo "The WooCommerce org removed \`ORG_DOWNLOADS\` from Actions and Dependabot. Check releases, deployments and Dependabot configuration separately."
+		echo "Check releases, deployments and Dependabot configuration separately."
 		echo
 		echo "For Woo's shared workflows, see $WOO_README. Check trunk (\`plugin-trunk-ci-private-deps.yml\`), manual tests (\`plugin-test-runner-private-deps.yml\`) and release E2E (\`plugin-release.yml\`) in addition to PR and cron CI."
 		echo
@@ -561,7 +565,7 @@ EOF
 		| "$RUNNER_TEMP/private-dependencies/\(.)"' <<<"$entries" | fenced
 	echo
 	if [[ -n $lines ]]; then
-		echo "3. Replace private downloads with the files above and remove obsolete \`ORG_DOWNLOADS\` mappings. Check these references:"
+		echo "3. Replace private downloads with the files above. Check these \`ORG_DOWNLOADS\` references:"
 		echo
 		fenced <<<"$lines"
 	else
@@ -617,7 +621,7 @@ $(jq -r --arg o "$2" 'select(.org == $o) | "- \(.repo)"' <<<"$4")
 
 $1 is moving to the private dependencies broker ($DOCS). The app only reads contents, metadata, pull requests and, on public repos, their Actions settings. It never writes.
 
-cc Quality Ops$([[ $2 != woocommerce ]] || echo ', @nerrad')
+cc Quality Ops$([[ $2 != woocommerce ]] || echo ', @nerrad, @rtiodev')
 EOF
 }
 
@@ -643,7 +647,7 @@ blocking_steps() {
 				echo "- **$(jq -r --arg o "$org" 'select(.org == $o) | .repo' <<<"$repos" | paste -sd, -)**: the broker doesn't serve the $org org. Remove these entries, or ask the broker's owners about the org."
 				continue
 			}
-			echo "- **The broker's GitHub App on the $org repos below**: an owner of the $org org adds it. Repos that have it already need nothing, but nothing here can tell which. To ask, $(contact "$org"):"
+			echo "- **The broker's GitHub App on the $org repos below**: an owner of the $org org adds it. The script can't tell which repos already have the app. Post this request on the Systems Requests P2."
 			echo
 			app_request_text "$consumer" "$org" "$slug" "$repos" | fenced
 		done
@@ -1050,7 +1054,7 @@ request_app() {
 	fi
 	for org in "${orgs[@]}"; do
 		echo
-		echo "To ask, $(contact "$org"):"
+		echo "Post this request on the Systems Requests P2:"
 		echo
 		app_request_text "$consumer" "$org" "$(app_slug "$org")" "$repos"
 	done

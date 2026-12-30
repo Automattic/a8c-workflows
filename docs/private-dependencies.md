@@ -1,6 +1,6 @@
 # Private dependencies
 
-`.github/workflows/private-dependencies.yml` gives a repo's CI the private dependencies it was granted, without a long-lived token in the repo. The `woocommerce` org has removed `ORG_DOWNLOADS` from both GitHub Actions and Dependabot.
+`.github/workflows/private-dependencies.yml` gives a repo's CI the private dependencies it was granted, without a long-lived token in the repo.
 
 - [How it works](#how-it-works)
 - [Private consumers: onboarding](#private-consumers-onboarding)
@@ -29,7 +29,7 @@ Links expire quickly: release assets after about an hour, tag archives and plugi
 
 Start with [the onboarding script](#onboarding-with-the-script). Public repos also need the [public consumer checks](#public-consumers).
 
-**Migrating from `ORG_DOWNLOADS`?** Trace references through callers, reusable workflows, scripts and Composer. Remove obsolete mappings at both ends of a workflow call. If a dependency is public, try installing it without the secret before requesting a grant.
+**Migrating from a secret or token?** Trace how CI passes it through callers, reusable workflows, scripts and Composer. Check for renamed and inherited secrets. If a dependency is public, try installing it without credentials before requesting a grant. Once the broker supplies the private files, remove obsolete secret mappings from both the caller and the reusable workflow.
 
 Tests in a release workflow can use the broker on the [supported events](#how-it-works). The GitHub `release` event itself isn't supported. Check release and deploy jobs and Dependabot configuration separately. The broker supplies files to Actions jobs. It can't authenticate a deployment or a Dependabot registry.
 
@@ -63,7 +63,7 @@ Before moving custom CI to the shared workflows, check whether `config.woo` and 
 
 1. **Look up the repo ID** of each dependency ([how](#looking-up-a-repo-id)), and of your own repo for the grants.
 2. **Get a grant from each dependency.** Its owners add your repo to `privateDependencyGrants` in the dependency's `.github/a8c-apps.json` ([Grants](#grants)). For `woocommerce/all-plugins`, follow [All-plugins grants](#all-plugins-grants).
-3. **Ask for the broker's GitHub App on your repo and each dependency.** An org owner adds it. In the `woocommerce` org the app is `woocommerce-private-deps`. Post on the Systems Requests P2 and cc Quality Ops; for the woocommerce org, also cc `@nerrad`. The script prints the request. The app is only ever installed on selected repositories. It reads contents, metadata and pull requests, and on public repos their Actions settings; it never writes.
+3. **Ask for the broker's GitHub App on your repo and each dependency.** Post the request printed by the script on the Systems Requests P2 and cc Quality Ops. For the `woocommerce` org, also cc `@nerrad` and `@rtiodev`. An org owner installs the app (`woocommerce-private-deps` for WooCommerce) on selected repositories. It has read-only access to contents, metadata, pull requests and, on public repos, Actions settings.
 4. **Add `.github/a8c-apps.json` to your repo** and merge it. The broker reads it from the head of the default branch, so a change takes effect only once it merges. Keep any other top-level keys the file already has.
 
    ```json
@@ -211,7 +211,7 @@ It reads your default branch's `.github/` (workflows, actions, scripts), `bin/` 
 - **checkouts, clones, file reads and branch archives** the broker can't replace. [Report them](#reporting-a-problem), so we know what it should support next;
 - **fetches in workflows that don't name `ORG_DOWNLOADS`.** Check what the caller passes and whether the job still needs private files. A reusable workflow can inherit secrets.
 
-`discover` and `prepare` also list references to `ORG_DOWNLOADS`. They read workflow and action YAML directly and use code search elsewhere. Search can miss files. Follow any references to scripts outside the scan, such as helpers in `tests/`.
+`discover` and `prepare` also search for the specific secret name `ORG_DOWNLOADS`. If your CI uses a different name, search for it separately. The script reads workflow and action YAML directly and uses code search elsewhere. Search can miss files. Follow any references to scripts outside the scan, such as helpers in `tests/`.
 
 It leaves out public repos, which need no token, and comment lines. It misses commands split over several lines and some names built at run time, such as with `format()`.
 
