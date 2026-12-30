@@ -730,7 +730,8 @@ prepare() {
 	existing=$(file_at "$consumer" "$CONFIG" "$branch")
 	if [[ -n $existing ]]; then
 		jq -e 'type == "object"' <<<"$existing" >/dev/null 2>&1 || die "$consumer's $CONFIG isn't a JSON object. Fix it first."
-		jq -e 'has("privateDependencies") | not' <<<"$existing" >/dev/null || die "$consumer's $CONFIG already has privateDependencies. Edit it by hand."
+		jq -e 'has("privateDependencies") | not' <<<"$existing" >/dev/null ||
+			die "$consumer's $CONFIG already has privateDependencies. Edit it by hand. Confirm app installation, branch protection and grants for the requested files before merging. One unavailable dependency can break existing CI."
 	else
 		existing='{}'
 	fi
@@ -910,7 +911,7 @@ discover() {
 			continue
 		fi
 		text=$(gh api "repos/$repo/git/blobs/$sha" -q '.content | gsub("\n"; "") | @base64d' 2>/dev/null | LC_ALL=C tr -d '\000') || die "can't read $path on $branch."
-		# A caller can pass secrets by inheritance without naming each one.
+		# Group workflows without a visible ORG_DOWNLOADS reference separately. A caller may pass it under another name.
 		[[ ! $path =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] || grep -Eq 'ORG_DOWNLOADS|secrets\[' <<<"$text" || no_token+="$path|"
 		refs+=$(repo_refs <<<"$text" | awk -F '\t' -v p="$path" '$3 != "" { print $1 "\t" p ":" $2 "\t" $3 }')$'\n'
 	done <<<"$files"
@@ -966,7 +967,7 @@ discover() {
 		echo "Downloads the broker can serve, to name to prepare as --release, --archive or --slugs. Check each: what"
 		echo "does it fetch, and does CI still need it?"
 		group "$downloads"
-	else
+	elif [[ -z $elsewhere ]]; then
 		echo "Found no download from a private repo that the broker can serve."
 	fi
 	if [[ -n $packages ]]; then
@@ -988,7 +989,7 @@ discover() {
 	fi
 	if [[ -n $elsewhere ]]; then
 		echo
-		echo "These workflows don't name ORG_DOWNLOADS. Check their callers for inherited secrets. If tests need"
+		echo "These workflows don't name ORG_DOWNLOADS. Check callers for renamed or inherited secrets. If tests need"
 		echo "private files, look for a release asset, tag archive or plugin package from $ALL_PLUGINS:"
 		group "$elsewhere"
 	fi

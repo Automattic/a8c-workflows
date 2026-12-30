@@ -33,7 +33,11 @@ Start with [the onboarding script](#onboarding-with-the-script). Public repos al
 
 Tests in a release workflow can use the broker on the [supported events](#how-it-works). The GitHub `release` event itself isn't supported. Check release and deploy jobs and Dependabot configuration separately. The broker supplies files to Actions jobs. It can't authenticate a deployment or a Dependabot registry.
 
-**Order of changes**
+### Updating an existing config
+
+If your repo already uses the broker, edit `privateDependencies` by hand in a config PR. Before merging, confirm the app is installed on each new dependency, its [branch protection and grants](#grants) are in place, and the grant covers the files you need. The broker reads the entire list from the default branch on every request. One unavailable dependency can stop existing CI from downloading any files.
+
+### First-time setup
 
 1. Merge a PR with the consumer's `.github/a8c-apps.json` ([setup step 4](#setup-steps)). The broker reads the default branch, so it can't use config added in the PR that switches CI.
 2. In parallel, request app access and grants. Check each dependency's [required protection](#grants). The script lists who needs to do what.
@@ -220,7 +224,7 @@ bin/private-dependencies-onboard prepare woocommerce/my-plugin --dry-run \
   --slugs woocommerce/all-plugins woocommerce-memberships
 ```
 
-Review the output, then repeat without `--dry-run` to open the config PR. If your config already has `privateDependencies`, edit it by hand. After it merges, run `guide` against the updated config.
+Review the output, then repeat without `--dry-run` to open the config PR. If `privateDependencies` already exists, `prepare` stops. Follow the [instructions for existing consumers](#updating-an-existing-config) before merging your changes. After the config PR merges, run `guide` against the updated config.
 
 **What `prepare` does**
 
